@@ -17,7 +17,7 @@ wet client (Claude Code / Codex / Cursor / Antigravity)
     v
 wet server (FastMCP)
     |
-    +-- search tool   ----> sources/search_backends.py + cache.py (TTL 1h / 5min)
+    +-- search tool   ----> sources/search_backends.py + cache.py (LRU + SQLite, TTL per intent)
     |                          |
     |                          | SEARCH_BACKENDS chain (default tavily,duckduckgo)
     |                          v

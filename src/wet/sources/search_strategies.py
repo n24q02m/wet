@@ -1,7 +1,17 @@
-"""Search strategies: query expansion, find similar, snippet enrichment."""
+"""Search strategies: intent and planning, expansion, similar, enrichment.
+
+The intent classifier and the multi-step planner at the bottom of this
+module are deterministic rules (keywords, patterns, date cues, Vietnamese
+included): no LLM and no network call.
+"""
 
 import json
 import os
+import re
+import unicodedata
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 from loguru import logger
@@ -10,7 +20,15 @@ from wet.config import (
     settings,  # noqa: F401  (patched by tests via module namespace)
 )
 from wet.llm import acompletion, get_llm_config, has_llm_provider
+from wet.sources._search_polish import host_in
 from wet.sources.crawler import extract as raw_extract
+from wet.sources.vietnamese import (
+    VI_LANGUAGE,
+    VI_LOCALE,
+    fold_diacritics,
+    is_vietnamese,
+    labelled_variants,
+)
 
 
 async def expand_query(query: str) -> list[str]:
@@ -346,3 +364,528 @@ def _extract_passage(content: str, query_terms: list[str], max_chars: int = 500)
             passage = passage[space_idx + 1 :]
 
     return passage
+
+
+# ---------------------------------------------------------------------------
+# Intent classification
+# ---------------------------------------------------------------------------
+
+INTENTS = ("lookup", "howto", "comparison", "news", "academic")
+SEARCH_STRATEGIES = ("auto", "plan", "single")
+
+# A classification counts as confident only above this value. At or below it
+# the planner treats the query as a lookup and the cache TTL is bounded by
+# the fallback intent as well. One medium cue alone, or a strong cue against
+# a competing medium one, scores exactly 0.5 and so is not confident.
+CONFIDENCE_THRESHOLD = 0.5
+MAX_PLAN_STEPS = 4
+
+# Domains the academic plan step restricts itself to.
+SCHOLARLY_DOMAINS = (
+    "arxiv.org",
+    "semanticscholar.org",
+    "pubmed.ncbi.nlm.nih.gov",
+    "openreview.net",
+    "aclanthology.org",
+)
+# Domains whose results get the scholarly rank boost.
+_SCHOLARLY_HOSTS = (
+    *SCHOLARLY_DOMAINS,
+    "scholar.google.com",
+    "ncbi.nlm.nih.gov",
+    "doi.org",
+    "nature.com",
+    "sciencedirect.com",
+    "link.springer.com",
+    "ieeexplore.ieee.org",
+    "dl.acm.org",
+    "biorxiv.org",
+    "medrxiv.org",
+    "researchgate.net",
+    "jstor.org",
+)
+
+# Ties go to the more specific intent.
+_PRIORITY = ("comparison", "academic", "news", "howto", "lookup")
+
+_STRONG, _MEDIUM, _WEAK = 2.0, 1.0, 0.5
+
+
+def _words(pattern: str) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:{pattern})\b")
+
+
+# (intent, weight, pattern, matched on the folded text). English cues match
+# the lowercased query; Vietnamese cues match it with diacritics folded, so
+# "hướng dẫn", "huong dan" and decomposed input all hit the same rule while
+# a folded Vietnamese word ("đổi" -> "doi") never fires an English cue.
+# English cues must not be Vietnamese words typed without diacritics either:
+# "doi" (đội, đổi) only counts in the explicit "doi:" and "doi.org" forms.
+_RULES: tuple[tuple[str, float, re.Pattern[str], bool], ...] = (
+    (
+        "lookup",
+        _STRONG,
+        _words(
+            r"what (?:is|are|was|were)|who (?:is|was|are)|define"
+            r"|definition of|meaning of"
+        ),
+        False,
+    ),
+    ("lookup", _STRONG, _words("la gi|la ai|dinh nghia"), True),
+    ("lookup", _MEDIUM, _words("nghia la"), True),
+    (
+        "howto",
+        _STRONG,
+        _words(r"how (?:to|do i|do you|can i|should i)|tutorial|step[- ]by[- ]step"),
+        False,
+    ),
+    ("howto", _STRONG, _words(r"huong dan|lam (?:the nao|sao)|^cach"), True),
+    (
+        "howto",
+        _MEDIUM,
+        _words(r"install(?:ing|ation)?|set ?up|configure|troubleshoot(?:ing)?|guide"),
+        False,
+    ),
+    ("howto", _MEDIUM, _words("cai dat|cau hinh|sua loi|khac phuc"), True),
+    (
+        "comparison",
+        _STRONG,
+        _words(r"compared (?:to|with)|differences? between|which (?:one )?is better"),
+        False,
+    ),
+    # "x vs y" needs an item on each side, and "vs code" is the editor.
+    (
+        "comparison",
+        _STRONG,
+        re.compile(r"(?<=\S )(?:vs|versus)\b(?! code\b)(?=\.? \S)"),
+        False,
+    ),
+    ("comparison", _STRONG, _words("so sanh|khac nhau|khac biet"), True),
+    ("comparison", _MEDIUM, _words("compare|compares|comparing|comparison"), False),
+    ("comparison", _MEDIUM, _words("tot hon|nen chon"), True),
+    # "x hay y tốt hơn" (x or y, which is better) names both items.
+    ("comparison", _STRONG, re.compile(r"\bhay\b(?=.+\b(?:tot hon|nen chon)\b)"), True),
+    # "breaking changes" is release notes, not news.
+    ("news", _STRONG, _words(r"news|breaking(?! changes?\b)|headlines?"), False),
+    ("news", _STRONG, _words("tin tuc|thoi su|ban tin"), True),
+    # "latest version of x" asks for the current release, not for news.
+    (
+        "news",
+        _MEDIUM,
+        _words(
+            r"latest(?! (?:version|release|stable)\b)|today|tonight|yesterday"
+            r"|this (?:week|month|year)|recent(?:ly)?"
+        ),
+        False,
+    ),
+    (
+        "news",
+        _MEDIUM,
+        _words("moi nhat|hom nay|hom qua|tuan nay|thang nay|nam nay"),
+        True,
+    ),
+    ("news", _MEDIUM, _words(r"\d{4}-\d{2}-\d{2}"), False),
+    ("news", _MEDIUM, _words(r"ngay \d{1,2}/\d{1,2}(?:/\d{2,4})?"), True),
+    (
+        "academic",
+        _STRONG,
+        _words(
+            r"papers?|arxiv|peer[- ]reviewed|journal|scholarly|meta-analysis"
+            r"|systematic review|preprint"
+        ),
+        False,
+    ),
+    ("academic", _STRONG, re.compile(r"\bdoi(?::|\.org\b)"), False),
+    ("academic", _STRONG, re.compile(r"\b10\.\d{4,9}/\S+"), False),
+    ("academic", _STRONG, _words("nghien cuu|luan van|luan an|tap chi"), True),
+    ("academic", _MEDIUM, _words(r"thesis|dissertation|clinical trials?"), False),
+    # Everyday words too: "market research", "case study", "study tips".
+    ("academic", _WEAK, _words(r"stud(?:y|ies)|research"), False),
+)
+# A year within one of the current one is a weak recency cue.
+_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+# Documentation lookups cache for a week, so the cue has to be unambiguous:
+# a bare "docs" is also a product ("google docs") and a bare "tài liệu" is
+# any document or study material.
+_DOCS_RE = _words(
+    r"documentation|api (?:reference|docs)|reference (?:manual|docs)|official docs"
+)
+_DOCS_VI_RE = _words("tai lieu (?:api|ky thuat|tham khao)")
+
+
+@dataclass(frozen=True)
+class IntentResult:
+    """What a search query asks for, with how sure the rules are.
+
+    ``confidence`` is the top score over the sum of all scores plus one: a
+    single strong cue gives 0.67, a single medium cue 0.5 (not confident),
+    agreeing cues push it up, competing cues pull it down. ``fallback`` is
+    the runner-up intent ("lookup" when no other intent scored).
+    """
+
+    intent: str
+    confidence: float
+    fallback: str
+    scores: dict[str, float] = field(default_factory=dict)
+    signals: tuple[str, ...] = ()
+    vietnamese: bool = False
+    reference_docs: bool = False
+
+    @property
+    def confident(self) -> bool:
+        return self.confidence > CONFIDENCE_THRESHOLD
+
+    def ttl_intents(self) -> tuple[str, ...]:
+        """Intents the cache TTL is taken from (the shortest one wins).
+
+        A confident result uses its intent alone; an unsure one is bounded
+        by the fallback too. Documentation lookups cache like docs.
+        """
+        intents = (self.intent,) if self.confident else (self.intent, self.fallback)
+        if self.reference_docs:
+            intents = tuple("docs" if i in ("lookup", "howto") else i for i in intents)
+        return tuple(dict.fromkeys(intents))
+
+    def to_dict(self) -> dict:
+        return {
+            "type": self.intent,
+            "confidence": self.confidence,
+            "fallback": self.fallback,
+            "signals": list(self.signals),
+            "locale": VI_LOCALE if self.vietnamese else None,
+        }
+
+
+def _prepare(query: str) -> tuple[str, str]:
+    """The query as NFC, lowercased, single-spaced, and its folded form.
+
+    The two have the same length for composed text, so a match position in
+    the folded form also points at the accented text. When they do not
+    (stray combining marks), the folded form is used for both.
+    """
+    text = " ".join(unicodedata.normalize("NFC", query).lower().split())
+    folded = fold_diacritics(text)
+    return (text if len(text) == len(folded) else folded), folded
+
+
+def classify_intent(query: str, *, now: datetime | None = None) -> IntentResult:
+    """Classify a search query as lookup, howto, comparison, news or academic.
+
+    Deterministic multilingual rules: weighted keyword and pattern cues
+    (strong 2, medium 1, weak 0.5; each distinct cue counts once), dates
+    and recent years for news, Vietnamese typed with or without diacritics.
+    ``now`` pins the clock for the year cue. A query with no cue is a
+    lookup with confidence 0.
+    """
+    text, folded = _prepare(query)
+    scores: dict[str, float] = {}
+    hits: list[tuple[int, str]] = []
+    for intent, weight, pattern, on_folded in _RULES:
+        cues: set[str] = set()
+        for match in pattern.finditer(folded if on_folded else text):
+            cue = folded[match.start() : match.end()]
+            if cue in cues:
+                continue
+            cues.add(cue)
+            scores[intent] = scores.get(intent, 0.0) + weight
+            hits.append((match.start(), text[match.start() : match.end()]))
+    year = (now or datetime.now(UTC)).year
+    for match in _YEAR_RE.finditer(text):
+        if abs(int(match.group()) - year) <= 1:
+            scores["news"] = scores.get("news", 0.0) + _WEAK
+            hits.append((match.start(), match.group()))
+            break
+
+    ranked = sorted(scores, key=lambda i: (-scores[i], _PRIORITY.index(i)))
+    intent = ranked[0] if ranked else "lookup"
+    confidence = (
+        round(scores[intent] / (sum(scores.values()) + 1), 3) if ranked else 0.0
+    )
+    return IntentResult(
+        intent=intent,
+        confidence=confidence,
+        fallback=ranked[1] if len(ranked) > 1 else "lookup",
+        scores=scores,
+        signals=tuple(signal for _, signal in sorted(hits)),
+        vietnamese=is_vietnamese(text),
+        reference_docs=bool(_DOCS_RE.search(text) or _DOCS_VI_RE.search(folded)),
+    )
+
+
+def is_scholarly_site(domain: str) -> bool:
+    """Whether a host is a paper index, publisher or preprint server."""
+    return host_in(domain, _SCHOLARLY_HOSTS)
+
+
+# ---------------------------------------------------------------------------
+# Multi-step planning
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PlanStep:
+    """One backend query of a search plan and why it is there."""
+
+    query: str
+    purpose: str
+    time_range: str | None = None
+    categories: str = "general"
+    include_domains: tuple[str, ...] | None = None
+    language: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "query": self.query,
+            "purpose": self.purpose,
+            "time_range": self.time_range,
+            "categories": self.categories,
+            "include_domains": (
+                list(self.include_domains) if self.include_domains else None
+            ),
+            "language": self.language,
+        }
+
+
+# Recency window a news query asks for, narrowest first; "week" otherwise.
+_NEWS_WINDOWS = (
+    ("day", _words("today|tonight|breaking|hom nay")),
+    ("week", _words("yesterday|this week|hom qua|tuan nay")),
+    ("month", _words("this month|thang nay")),
+    ("year", _words("this year|nam nay")),
+)
+
+# Comparison phrasing around the items, matched on the folded text.
+_CMP_PREFIX = re.compile(
+    r"^(?:compare|comparing|comparison (?:of|between)"
+    r"|(?:what (?:is|are) )?(?:the )?differences? between"
+    r"|so sanh|(?:su )?khac (?:nhau|biet) giua)\s+"
+)
+_CMP_SUFFIX = re.compile(
+    r"\s+(?:which (?:one )?is better|tot hon|nen chon(?: cai nao)?"
+    r"|khac nhau(?: nhu the nao| the nao)?|khac gi nhau)$"
+)
+# "vs code" is an item (the editor), never a separator.
+_CMP_VERSUS = re.compile(r"\s+(?:vs\.?|versus)(?!\s+code\b)\s+")
+# Plain conjunctions separate items only once a comparison cue was removed:
+# "pros and cons of remote work" is one topic.
+_CMP_ANY = re.compile(r"\s+(?:(?:vs\.?|versus)(?!\s+code\b)|and|or|va|hay|voi)\s+")
+# Context after the last item applies to every item: "react vs vue for x".
+_CMP_CONTEXT = re.compile(r"\s+(?:for|in|on|when|with|cho|trong|khi)\s+")
+
+
+def _comparison_items(query: str) -> tuple[list[str], str]:
+    """Split a comparison query into its items and their shared context."""
+    text, folded = _prepare(query)
+    start, end, cue = 0, len(text), False
+    if prefix := _CMP_PREFIX.match(folded):
+        start, cue = prefix.end(), True
+    if suffix := _CMP_SUFFIX.search(folded, start):
+        end, cue = suffix.start(), True
+    splitter = _CMP_ANY if cue else _CMP_VERSUS
+    spans: list[tuple[int, int]] = []
+    pos = start
+    for sep in splitter.finditer(folded, start, end):
+        spans.append((pos, sep.start()))
+        pos = sep.end()
+    spans.append((pos, end))
+    items = [text[a:b].strip() for a, b in spans]
+    if len(items) < 2 or not all(items):
+        return [], ""
+    last_start, last_end = spans[-1]
+    context = ""
+    if ctx := _CMP_CONTEXT.search(folded, last_start, last_end):
+        context = text[ctx.start() : last_end]
+        items[-1] = text[last_start : ctx.start()].strip()
+    return items, context
+
+
+def _news_window(query: str) -> str:
+    _, folded = _prepare(query)
+    for window, pattern in _NEWS_WINDOWS:
+        if pattern.search(folded):
+            return window
+    return "week"
+
+
+def plan_queries(
+    query: str,
+    intent: IntentResult,
+    *,
+    time_range: str | None = None,
+    categories: str = "general",
+    include_domains: Sequence[str] | None = None,
+    language: str | None = None,
+) -> list[PlanStep]:
+    """Turn one query into the backend queries its intent calls for.
+
+    - comparison: the query, then "a vs b", then one query per item;
+    - news: a recency window from the date cue ("week" by default) unless
+      the caller set ``time_range``;
+    - academic: the science category, plus a step restricted to
+      ``SCHOLARLY_DOMAINS`` unless the caller set ``include_domains``;
+    - Vietnamese: variants without/with diacritics and with compound names
+      respaced, searched in Vietnamese unless the caller set ``language``.
+
+    Low-confidence queries plan like a lookup (the query alone). Steps are
+    deduplicated and capped at ``MAX_PLAN_STEPS``; the first step is always
+    the query itself.
+    """
+    kind = intent.intent if intent.confident else "lookup"
+    base = PlanStep(
+        query=query,
+        purpose="original",
+        time_range=time_range,
+        categories=categories,
+        include_domains=tuple(include_domains) if include_domains else None,
+        language=language or (VI_LANGUAGE if intent.vietnamese else None),
+    )
+    extra: list[PlanStep] = []
+    if kind == "news" and time_range is None:
+        base = replace(base, time_range=_news_window(query))
+    elif kind == "academic":
+        if categories == "general":
+            base = replace(base, categories="science")
+        if base.include_domains is None:
+            extra.append(
+                replace(
+                    base,
+                    purpose="scholarly",
+                    categories=categories,
+                    include_domains=SCHOLARLY_DOMAINS,
+                )
+            )
+    elif kind == "comparison":
+        items, context = _comparison_items(query)
+        if items:
+            extra.append(
+                replace(base, query=" vs ".join(items) + context, purpose="versus")
+            )
+            extra.extend(
+                replace(base, query=item + context, purpose="item") for item in items
+            )
+    extra.extend(
+        replace(base, query=variant, purpose=label)
+        for variant, label in labelled_variants(query)
+    )
+
+    steps: list[PlanStep] = []
+    seen: set[tuple] = set()
+    for step in (base, *extra):
+        # Same backend call, whatever the purpose: keep the first.
+        key = (
+            step.query,
+            step.time_range,
+            step.categories,
+            step.include_domains,
+            step.language,
+        )
+        if key not in seen:
+            seen.add(key)
+            steps.append(step)
+    return steps[:MAX_PLAN_STEPS]
+
+
+def _parse_step(raw: str) -> tuple[str | None, list[dict], dict]:
+    """(error, results, envelope) of one plan step's backend payload."""
+    if raw.startswith("Error"):
+        return raw, [], {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return "unparseable backend payload", [], {}
+    if not isinstance(data, dict):
+        return "unparseable backend payload", [], {}
+    raw_results = data.get("results")
+    if not isinstance(raw_results, list):
+        raw_results = []
+    results = [r for r in raw_results if isinstance(r, dict)]
+    if data.get("error") and not results:
+        return str(data["error"]), [], {}
+    return None, results, data
+
+
+def _result_key(result: dict) -> tuple[str, ...]:
+    url = result.get("url")
+    if isinstance(url, str) and url.strip():
+        return (url.strip().rstrip("/"),)
+    return ("", str(result.get("title", "")), str(result.get("content", "")))
+
+
+def merge_plan_results(pairs: list[tuple[PlanStep, str]]) -> str:
+    """Merge the backend payloads of a plan into one search envelope.
+
+    Results are interleaved by rank across steps (step 1's first, step 2's
+    first, ..., step 1's second, ...), deduplicated by URL and tagged with
+    the ``plan_step`` purpose that found them. ``plan`` lists every step
+    with its result count and error; a failed step does not fail the plan.
+    When every step failed, the first step's payload is returned as is.
+    ``pairs`` must not be empty.
+    """
+    plan: list[dict] = []
+    ranked: list[tuple[PlanStep, list[dict]]] = []
+    envelope: dict | None = None
+    for step, raw in pairs:
+        error, results, data = _parse_step(raw)
+        plan.append({**step.to_dict(), "results": len(results), "error": error})
+        if error is None:
+            ranked.append((step, results))
+            if envelope is None:
+                envelope = data
+    if envelope is None:
+        return pairs[0][1]
+
+    merged: list[dict] = []
+    seen: set[tuple[str, ...]] = set()
+    depth = max(len(results) for _, results in ranked)
+    for rank in range(depth):
+        for step, results in ranked:
+            if rank >= len(results):
+                continue
+            key = _result_key(results[rank])
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append({**results[rank], "plan_step": step.purpose})
+
+    out = {k: v for k, v in envelope.items() if k not in ("results", "total", "error")}
+    out.update(results=merged, total=len(merged), plan=plan)
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _host(result: dict) -> str:
+    domain = result.get("source_domain")
+    if isinstance(domain, str) and domain:
+        return domain
+    try:
+        return urlparse(str(result.get("url") or "")).hostname or ""
+    except ValueError:  # malformed URL, e.g. an unbalanced IPv6 bracket
+        return ""
+
+
+def apply_site_boost(
+    results: list[dict],
+    matches: Callable[[str], bool],
+    *,
+    boost: float = 0.1,
+    reason: str,
+) -> list[dict]:
+    """Re-rank results, lifting those whose host ``matches`` by ``boost``.
+
+    The ranking value is the result ``score`` when every result has one,
+    else a rank prior of 1 / (1 + rank). Scores are left as they are; a
+    boosted result is a copy carrying ``site_boost`` (reason and value).
+    The sort is stable and the input list is not changed.
+    """
+    scored = all(
+        isinstance(r.get("score"), int | float) and not isinstance(r.get("score"), bool)
+        for r in results
+    )
+    keyed: list[tuple[float, int, dict]] = []
+    for rank, result in enumerate(results):
+        value = float(result["score"]) if scored else 1.0 / (1 + rank)
+        if matches(_host(result)):
+            result = {**result, "site_boost": {"reason": reason, "value": boost}}
+            value += boost
+        keyed.append((-value, rank, result))
+    keyed.sort(key=lambda item: (item[0], item[1]))
+    return [result for _, _, result in keyed]

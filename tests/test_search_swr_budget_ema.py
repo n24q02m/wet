@@ -9,7 +9,9 @@ from wet.sources.search_backends import run_search_chain
 
 
 def test_cache_get_stale_with_age(tmp_path):
-    cache = WebCache(tmp_path / "cache.db")
+    # The test rewrites SQLite rows behind the cache, so the in-memory tier
+    # is off: every read below must come from the rows it edits.
+    cache = WebCache(tmp_path / "cache.db", l1_max_entries=0)
     params = {"query": "python asyncio"}
     # Store with TTL override = 10s
     cache.set(

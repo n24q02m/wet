@@ -23,7 +23,7 @@ if sys.platform == "win32":
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from fastmcp import FastMCP
@@ -39,7 +39,7 @@ from loguru import logger
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from wet import search_metrics
-from wet.cache import WebCache
+from wet.cache import WebCache, ttl_for_intent
 from wet.config import settings
 from wet.db import (
     INDEX_STATE_DONE,
@@ -69,6 +69,9 @@ from wet.sources.crawler import (
     sitemap as _sitemap,
 )
 from wet.transport_check import is_uvx_tool_venv, uvx_searxng_blocked_error
+
+if TYPE_CHECKING:
+    from wet.sources.search_strategies import PlanStep
 
 # Configure logging
 logger.remove()
@@ -157,13 +160,19 @@ class _PerSubCache:
 
     def _for(self, sub: str) -> WebCache:
         cache = self._caches.get(sub)
-        if cache is None:
-            from wet.runtime import sub_root
+        if cache is not None:
+            return cache
+        # Opened under the lock: two first calls for one namespace would
+        # otherwise each open a WebCache, leaking a connection and splitting
+        # the in-memory tier between two instances.
+        with self._lock:
+            cache = self._caches.get(sub)
+            if cache is None:
+                from wet.runtime import sub_root
 
-            path = sub_root(sub) / "cache.db"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            cache = WebCache(path)
-            with self._lock:
+                path = sub_root(sub) / "cache.db"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                cache = WebCache(path)
                 self._caches[sub] = cache
         return cache
 
@@ -1179,6 +1188,59 @@ async def _run_configured_search(*, timeout: float | None = None, **kwargs: Any)
     return await search_call
 
 
+async def _run_search_plan(
+    steps: "list[PlanStep]",
+    *,
+    max_results: int,
+    region: str | None,
+    exclude_domains: list[str] | None,
+    parallel: bool,
+) -> str:
+    """Run the steps of a search plan concurrently and merge their payloads.
+
+    The steps share the rerank candidate pool (each asks for at least
+    ``max_results``). A step that raises is recorded as a failed step in the
+    merged ``plan`` instead of failing the whole search. The search tool
+    returns such a partial answer but does not cache it: a cached gap would
+    replay for the intent's whole TTL (up to a week), while not caching
+    lets the next call retry the failed step.
+    """
+    from wet.sources.search_strategies import merge_plan_results
+
+    per_step = max(
+        max_results,
+        math.ceil(max_results * _RERANK_CANDIDATE_MULTIPLIER / len(steps)),
+    )
+
+    async def _step(step: "PlanStep") -> str:
+        try:
+            return await _with_timeout(
+                _run_configured_search(
+                    query=step.query,
+                    categories=step.categories,
+                    max_results=per_step,
+                    time_range=step.time_range,
+                    language=step.language,
+                    region=region,
+                    include_domains=(
+                        list(step.include_domains) if step.include_domains else None
+                    ),
+                    exclude_domains=exclude_domains,
+                    parallel=parallel,
+                ),
+                "search",
+            )
+        except Exception as e:
+            logger.warning(
+                f"Search plan step {step.purpose!r} ({step.query!r}) failed: "
+                f"{type(e).__name__}: {e}"
+            )
+            return f"Error: plan step failed: {type(e).__name__}: {e}"
+
+    payloads = await asyncio.gather(*(_step(step) for step in steps))
+    return merge_plan_results(list(zip(steps, payloads, strict=True)))
+
+
 # ---------------------------------------------------------------------------
 # search tool: search, research, docs
 # ---------------------------------------------------------------------------
@@ -1212,6 +1274,7 @@ async def search(  # noqa: PLR0913
     region: str | None = None,
     refine: bool = False,
     parallel: bool = False,
+    strategy: str = "auto",
 ) -> dict[str, Any]:
     """Find information across web, academic sources, or library docs. Returns search result listings (titles, URLs, snippets) -- NOT full page content. To read full content from a URL, use the `extract` tool instead.
 
@@ -1237,6 +1300,7 @@ async def search(  # noqa: PLR0913
     - include_domains / exclude_domains: Domain filters
     - region (search only): 2-letter ISO 3166-1 country code (e.g. "US", "vn") geo filter. Backends without region support are skipped (named in a warning); a chain with no region-capable backend returns a structured error naming them.
     - refine (search only): Opt-in iterative refinement. When results are empty or low-relevance, re-queries up to 2 times with LLM-rewritten terms and returns the best round (adds LLM latency/cost per round).
+    - strategy (search only): auto (default) classifies the query intent (lookup, howto, comparison, news, academic) with local rules to pick the cache TTL, searches Vietnamese queries in Vietnamese and lifts Vietnamese or scholarly sites; plan also runs the intent's multi-step plan (comparison items plus a "vs" query, a news recency window, a scholarly-sources step, Vietnamese spelling variants; up to 4 backend calls) and merges the results; single is one plain query with the static TTL.
 
     Use `help` tool with tool_name="search" for full parameter documentation.
     """
@@ -1274,9 +1338,37 @@ async def search(  # noqa: PLR0913
                 search_ttl_seconds,
                 standardize_results,
             )
+            from wet.sources.search_strategies import (
+                SEARCH_STRATEGIES,
+                apply_site_boost,
+                classify_intent,
+                is_scholarly_site,
+                plan_queries,
+            )
+            from wet.sources.vietnamese import VI_LANGUAGE, is_vietnamese_site
 
+            strategy_normalized = strategy.strip().lower()
+            if strategy_normalized not in SEARCH_STRATEGIES:
+                return {
+                    "error": (
+                        f"Invalid strategy={strategy!r} for search action: "
+                        f"expected one of {', '.join(SEARCH_STRATEGIES)}."
+                    )
+                }
             normalized_query = normalize_query(query)
-            ttl = search_ttl_seconds(time_range)
+            # "single" is the search as it was before intents: static TTL and
+            # the caller's language. "auto" and "plan" take the TTL from the
+            # intent and search Vietnamese queries in Vietnamese.
+            intent_info = None
+            if strategy_normalized == "single":
+                ttl = search_ttl_seconds(time_range)
+                search_language = language
+            else:
+                intent_info = classify_intent(normalized_query)
+                ttl = ttl_for_intent(*intent_info.ttl_intents(), time_range=time_range)
+                search_language = language or (
+                    VI_LANGUAGE if intent_info.vietnamese else None
+                )
             region_normalized = region.strip() if isinstance(region, str) else ""
             if region_normalized and not _REGION_RE.fullmatch(region_normalized):
                 return {
@@ -1297,6 +1389,10 @@ async def search(  # noqa: PLR0913
                 "exclude_domains": exclude_domains,
                 "parallel": parallel,
             }
+            # "auto" keeps the key search always had, so entries cached before
+            # the strategy parameter existed still hit.
+            if strategy_normalized != "auto":
+                cache_params["strategy"] = strategy_normalized
             if _web_cache:
                 cache_hit = await asyncio.to_thread(
                     _web_cache.get_with_age, "search", cache_params, current_sub()
@@ -1391,27 +1487,57 @@ async def search(  # noqa: PLR0913
                 if len(expanded) > 1:
                     search_query = " OR ".join(expanded)
 
-            async def _round(round_query: str) -> tuple[str, dict[str, Any] | None]:
+            # strategy="plan": the first round runs every step of the intent's
+            # plan (the expanded query, when there is one, replaces the
+            # original step) and merges them; refine rounds stay single calls.
+            plan_steps: list[PlanStep] | None = None
+            if strategy_normalized == "plan" and intent_info is not None:
+                from dataclasses import replace
+
+                plan_steps = plan_queries(
+                    normalized_query,
+                    intent_info,
+                    time_range=time_range,
+                    categories=categories,
+                    include_domains=include_domains,
+                    language=language,
+                )
+                if search_query != plan_steps[0].query:
+                    plan_steps[0] = replace(plan_steps[0], query=search_query)
+
+            async def _round(
+                round_query: str, steps: "list[PlanStep] | None" = None
+            ) -> tuple[str, dict[str, Any] | None]:
                 """One chain round: run the chain, sanity-filter, rerank.
 
                 Returns ``(raw_payload, parsed_envelope)``; ``data`` is
                 ``None`` when the chain itself failed (tool timeout or
                 unparseable payload) and the raw text must pass through.
+                With ``steps`` the round runs and merges a search plan.
                 """
-                result = await _with_timeout(
-                    _run_configured_search(
-                        query=round_query,
-                        categories=categories,
-                        max_results=max_results * _RERANK_CANDIDATE_MULTIPLIER,
-                        time_range=time_range,
-                        language=language,
+                if steps:
+                    result = await _run_search_plan(
+                        steps,
+                        max_results=max_results,
                         region=region_normalized,
-                        include_domains=include_domains,
                         exclude_domains=exclude_domains,
                         parallel=parallel,
-                    ),
-                    "search",
-                )
+                    )
+                else:
+                    result = await _with_timeout(
+                        _run_configured_search(
+                            query=round_query,
+                            categories=categories,
+                            max_results=max_results * _RERANK_CANDIDATE_MULTIPLIER,
+                            time_range=time_range,
+                            language=search_language,
+                            region=region_normalized,
+                            include_domains=include_domains,
+                            exclude_domains=exclude_domains,
+                            parallel=parallel,
+                        ),
+                        "search",
+                    )
                 if result.startswith("Error"):
                     return result, None
                 try:
@@ -1459,9 +1585,10 @@ async def search(  # noqa: PLR0913
                     )
                 return json.dumps(data, ensure_ascii=False, indent=2), data
 
-            raw, data = await _round(search_query)
+            raw, data = await _round(search_query, plan_steps)
             if data is None:
-                if raw.startswith("Error"):
+                # A plan only fails to parse when every step failed.
+                if raw.startswith("Error") or plan_steps:
                     return _payload(raw)
                 await _cache_set("search", cache_params, raw, ttl)
                 return _payload(raw)
@@ -1539,6 +1666,31 @@ async def search(  # noqa: PLR0913
                     current = rewritten
                     round_no += 1
             _, data = max(rounds, key=lambda pair: pair[0])
+            # A plan with a failed step is a partial answer: returned, never
+            # cached (see _run_search_plan).
+            partial_plan = bool(plan_steps) and any(
+                step.get("error") for step in data.get("plan", ())
+            )
+            if intent_info is not None:
+                # Rank boosts on the final order; scores are left untouched.
+                vi_search = (search_language or "").lower().startswith(VI_LANGUAGE)
+                if data.get("results") and vi_search:
+                    data["results"] = apply_site_boost(
+                        data["results"], is_vietnamese_site, reason="vi-VN"
+                    )
+                if (
+                    data.get("results")
+                    and intent_info.confident
+                    and intent_info.intent == "academic"
+                ):
+                    data["results"] = apply_site_boost(
+                        data["results"], is_scholarly_site, reason="scholarly"
+                    )
+                data["intent"] = {
+                    **intent_info.to_dict(),
+                    "strategy": strategy_normalized,
+                    "cache_ttl_seconds": 0 if partial_plan else ttl,
+                }
             # Merge every gate receipt consulted in this call (rerank rides
             # in ``data["jev"]``, expand/refine arrive via the blocks here).
             _gates = [b for b in (data.get("jev"), expand_gate, jev_block) if b]
@@ -1586,7 +1738,8 @@ async def search(  # noqa: PLR0913
                 )
 
             result = json.dumps(data, ensure_ascii=False, indent=2)
-            await _cache_set("search", cache_params, result, ttl)
+            if not partial_plan:
+                await _cache_set("search", cache_params, result, ttl)
             return _payload(result)
 
         case "research":
@@ -1617,7 +1770,12 @@ async def search(  # noqa: PLR0913
                 ),
                 "research",
             )
-            await _cache_set("research", cache_params, result, None)
+            await _cache_set(
+                "research",
+                cache_params,
+                result,
+                ttl_for_intent("academic", time_range=time_range),
+            )
             return _payload(result)
 
         case "docs":

@@ -114,9 +114,10 @@ Real measurements land in the pre-release benchmark CI run. Targets:
   and exercised by the integration suite.
 - **Tier-1 fixture**: 20-URL sample committed. Full 200-URL fixture
   deferred to a pre-release benchmark session.
-- **Search polish**: query expansion + TTL cache (3600 s general / 300 s
-  time-sensitive) + standardized citation format + 200-token snippet
-  cap.
+- **Search polish**: query expansion + two-tier cache with a per-intent
+  TTL (300 s news or time-filtered, 3600 s lookup, 21600 s how-to and
+  comparison, 604800 s academic and documentation) + standardized
+  citation format + 200-token snippet cap.
 - **ScrapingAgent migration**: extract pipeline backed by
   `n24q02m-web-core` `ScrapingAgent` 5-strategy chain. Markdown output
   comparable to prior Crawl4AI-direct config across the sample fixture;

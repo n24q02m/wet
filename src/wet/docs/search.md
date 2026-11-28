@@ -18,6 +18,12 @@ Web search via the `SEARCH_BACKENDS` provider chain with runtime fallback. Unset
 
 - `expand`: Enable LLM query expansion for broader coverage (default: false, requires LLM)
 - `enrich`: Fetch actual page content for better snippets (default: false, adds 2-5s latency)
+- `strategy`: How the query is planned - auto, plan, single (default: auto)
+  - `auto`: one backend query. The query intent (lookup, howto, comparison, news, academic) is classified with local rules (no LLM, no cost) and sets the cache TTL. Vietnamese queries, typed with or without diacritics, are searched with language `vi` unless `language` is set, and Vietnamese sites (`.vn`, vnexpress.net, viblo.asia, vi.wikipedia.org, ...) get a small rank boost. Confident academic queries boost scholarly sites (arXiv, Semantic Scholar, PubMed, ...).
+  - `plan`: as `auto`, plus the intent's multi-step plan, run concurrently and merged (up to 4 backend calls, so up to 4x the provider usage; with `refine=true` each refinement round adds one plain query, so up to 4 + 2 = 6 calls). A comparison adds a "vs" query and one query per item (`react vs vue` -> `react`, `vue`); news adds a recency filter from the date cue (`today`, `tonight`, `breaking` -> day; `this month` -> month; `this year` -> year; otherwise week, with the same cues in Vietnamese) unless `time_range` is set; academic uses the science category and adds a step restricted to scholarly domains unless `include_domains` is set; Vietnamese adds the query without diacritics, with restored diacritics, or with compound names respaced (`viet nam` / `vietnam`). Each result carries the `plan_step` that found it and the response lists every step under `plan`.
+  - `single`: one plain query with the static TTL and no intent handling, as before this parameter existed.
+
+  With `auto` and `plan` the response carries an `intent` block: `type`, `confidence` (0-1), `fallback`, the matched `signals`, `locale` (`vi-VN` for Vietnamese), `strategy` and `cache_ttl_seconds`. A plan where a step failed still returns what the other steps found, with the error under that step, but is not cached (`cache_ttl_seconds` 0), so the next call retries it. Boosted results carry `site_boost`; their `score` is unchanged.
 
 Results are semantically reranked for better relevance. Duplicate URLs are normalized (tracking params stripped) and limited to 3 per domain.
 
@@ -31,6 +37,7 @@ backend names, the selected backend, and a `fallback` result (`none`, `used`,
 {"action": "search", "query": "react hooks", "include_domains": ["react.dev"], "time_range": "month"}
 {"action": "search", "query": "async python", "exclude_domains": ["w3schools.com"], "language": "en"}
 {"action": "search", "query": "machine learning optimization", "expand": true, "enrich": true}
+{"action": "search", "query": "so sánh react và vue", "strategy": "plan"}
 ```
 
 ---
@@ -176,6 +183,19 @@ Find pages similar to a given URL. Extracts content from the source page, genera
 
 ## Caching
 
-When `WET_CACHE=true` (default), search and research results are cached locally:
-- search/research: 1 hour TTL
+When `WET_CACHE=true` (default), search and research results are cached locally in two tiers: a size-bounded in-memory LRU in front of the SQLite cache. Reads check memory first, SQLite hits are promoted into memory, and writes go to both. After it expires, an entry is still served for one more TTL, marked `"stale": true`.
+
+The TTL follows the query intent (`strategy` `auto` or `plan`):
+
+| Intent | TTL |
+|--------|-----|
+| news | 5 minutes |
+| lookup | 1 hour |
+| howto, comparison | 6 hours |
+| academic, documentation lookups | 7 days |
+
+- Any `time_range` caps the TTL at 5 minutes.
+- A low-confidence intent takes the shorter of its TTL and the fallback intent's.
+- `strategy="single"`: 1 hour, or 5 minutes with `time_range`.
+- research: 7 days, or 5 minutes with `time_range`.
 - docs: Persistent FTS5 index (no TTL)
