@@ -51,3 +51,5 @@ def test_wheel_built_like_cd_ships_every_package_file(tmp_path: Path):
         n for n in shipped if n.startswith("skills/") and n.endswith("/SKILL.md")
     )
     assert len(skill_docs) >= 4, f"Expected bundled SKILL.md entries, got: {skill_docs}"
+    # The server refuses to mount the skills without their digest manifest.
+    assert "skills/skills.digest.json" in shipped

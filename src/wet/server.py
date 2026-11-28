@@ -858,9 +858,21 @@ mcp = FastMCP(
     lifespan=_lifespan,
 )
 mcp.add_extension(TasksExtension())
+
+
+def _mount_bundled_skills(server: FastMCP, skills_dir: Path) -> None:
+    """Mount the bundled skills only when they match skills/skills.digest.json.
+
+    The manifest is required: a missing manifest, an edited file or an unlisted
+    SKILL.md raises SkillIntegrityError, which stops the server instead of
+    serving skills nobody released.
+    """
+    attach_skills_provider(server, skills_dir, require_digests=True)
+
+
 _skills_dir = _resolve_skills_dir()
 if _skills_dir is not None:
-    attach_skills_provider(mcp, _skills_dir)
+    _mount_bundled_skills(mcp, _skills_dir)
 
 
 # Grace period (seconds) given to a cancelled task to clean up resources
