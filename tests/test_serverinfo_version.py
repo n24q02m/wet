@@ -6,18 +6,12 @@ server reports wet's version, not the mcp SDK's.
 
 from __future__ import annotations
 
-import importlib
 import sys
 from importlib.metadata import version
 
 
 def test_serverinfo_reports_wet_version() -> None:
-    # ``test_server_timeout.py`` re-imports ``wet.server`` under heavy
-    # mocking (MCPServer -> MagicMock) and can leave a mocked module behind in
-    # ``sys.modules``. Force a clean re-import so we exercise the real
-    # MCPServer, not a MagicMock.
-    sys.modules.pop("wet.server", None)
-    server = importlib.import_module("wet.server")
+    from wet import server
 
     try:
         wet_version = version("n24q02m-wet")
@@ -32,3 +26,21 @@ def test_serverinfo_reports_wet_version() -> None:
         "serverInfo.version must report wet's version, not the mcp SDK "
         f"version ({mcp_sdk_version})."
     )
+
+
+def test_version_check_keeps_the_shared_server_module() -> None:
+    """The check above leaves ``wet.server`` as every other test sees it.
+
+    Test files bind ``from wet import server`` at collection time, while
+    ``patch("wet.server.X")`` and the conftest fixtures resolve the module
+    through ``sys.modules``. Swapping that entry makes every later patch miss
+    the module those files call into.
+    """
+    import wet
+
+    shared = sys.modules["wet.server"]
+
+    test_serverinfo_reports_wet_version()
+
+    assert sys.modules["wet.server"] is shared
+    assert wet.server is shared
