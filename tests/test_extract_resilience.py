@@ -1309,6 +1309,235 @@ async def test_crawl_root_reached_first_as_a_link_still_reports_its_failure(
     assert out[1]["transient"] is True
 
 
+@pytest.mark.parametrize("case", sorted(_TRANSIENT_ROOTS))
+async def test_crawl_tool_does_not_cache_a_crawl_whose_link_failed_transiently(
+    allow_hosts, tool_cache, case
+):
+    root = "https://crawl.example/docs"
+    child = f"https://crawl.example/docs/{case}"
+    browser = _FakeCrawler(
+        {root: _crawled(200, links=[child]), child: _TRANSIENT_ROOTS[case]}
+    )
+    first = await _crawl_tool(browser, root)
+    second = await _crawl_tool(browser, root)
+
+    assert browser.calls == [root, child, root, child]  # the repeat crawled again
+    page, failure = first
+    assert page["url"] == root
+    assert page["content"] == "page body 200"
+    assert failure["url"] == child
+    assert failure["error"]
+    assert failure["transient"] is True
+    assert "content" not in failure
+    assert second == first
+
+
+async def test_crawl_tool_caches_the_loaded_pages_when_a_link_failed_definitively(
+    allow_hosts, tool_cache
+):
+    root = "https://crawl.example/docs"
+    gone, up = "https://crawl.example/docs/gone", "https://crawl.example/docs/up"
+    browser = _FakeCrawler(
+        {
+            root: _crawled(200, links=[gone, up]),
+            gone: _crawled(404),
+            up: _crawled(200),
+        }
+    )
+    first = await _crawl_tool(browser, root)
+    second = await _crawl_tool(browser, root)
+
+    assert browser.calls == [root, gone, up]  # the repeat was served from the cache
+    assert [entry["url"] for entry in first] == [root, up]
+    assert all("error" not in entry for entry in first)
+    assert second == first
+
+
+async def test_crawl_tool_cache_key_includes_format_and_stealth(
+    allow_hosts, tool_cache
+):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    root = "https://crawl.example/docs"
+    browser = _FakeCrawler({root: _crawled(200)})
+    get_crawler = AsyncMock(return_value=browser)
+
+    async def crawl_tool(**kwargs):
+        with patch.object(crawler, "_get_crawler", get_crawler):
+            result = await server.extract(action="crawl", urls=[root], **kwargs)
+        [page] = tool_payload(result)["results"]
+        return page
+
+    markdown = await crawl_tool()
+    html = await crawl_tool(format="html")
+    stealthy = await crawl_tool(stealth=True)
+    again = await crawl_tool()
+
+    assert browser.calls == [root, root, root]  # only the last call was cached
+    assert markdown["content"] == "page body 200"
+    assert html["content"] == "<p>page</p>"
+    assert [call.args for call in get_crawler.await_args_list] == [
+        (False,),
+        (False,),
+        (True,),
+    ]
+    assert stealthy == markdown
+    assert again == markdown
+
+
+# ---------------------------------------------------------------------------
+# map: a root that could not be fetched is an error entry, not a discovered
+# URL, so the tool cache can tell a transient failure from an answer
+# ---------------------------------------------------------------------------
+
+
+async def _map_tool(browser, url, *, depth=1, **kwargs):
+    """One ``extract(action="map")`` tool call, cache lookup included."""
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+        result = await server.extract(action="map", urls=[url], depth=depth, **kwargs)
+    return tool_payload(result)["results"]
+
+
+async def _map(browser, urls, **kwargs):
+    from wet.sources import crawler
+
+    with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+        return json.loads(await crawler.sitemap(urls, **kwargs))
+
+
+@pytest.mark.parametrize("case", sorted(_TRANSIENT_ROOTS))
+async def test_map_tool_does_not_cache_transient_root_failure(
+    allow_hosts, tool_cache, case
+):
+    root = f"https://map.example/{case}"
+    browser = _FakeCrawler({root: _TRANSIENT_ROOTS[case]})
+    first = await _map_tool(browser, root)
+    second = await _map_tool(browser, root)
+
+    assert browser.calls == [root, root]  # the repeat mapped the root again
+    [entry] = first
+    assert entry["url"] == root
+    assert entry["error"]
+    assert entry["transient"] is True
+    assert "depth" not in entry
+    assert "retry_after" not in entry
+    assert second == first
+
+
+@pytest.mark.parametrize("respect_robots", [False, True])
+@pytest.mark.parametrize("case", sorted(_DEFINITIVE_ROOTS))
+async def test_map_tool_caches_definitive_root_failure(
+    allow_hosts, tool_cache, monkeypatch, case, respect_robots
+):
+    from wet.sources import crawler
+
+    monkeypatch.setattr(crawler.settings, "respect_robots_txt", respect_robots)
+    page, error = _DEFINITIVE_ROOTS[case]
+    root = f"https://map.example/{case}"
+    browser = _FakeCrawler({root: page})
+    first = await _map_tool(browser, root)
+    second = await _map_tool(browser, root)
+
+    assert browser.calls == [root]  # the repeat was served from the cache
+    assert first == [{"url": root, "error": error}]
+    assert second == first
+
+
+async def test_map_tool_caches_unsafe_root_as_definitive_error(tool_cache, monkeypatch):
+    monkeypatch.setattr("wet.sources.crawler.is_safe_url", lambda url: False)
+    root = "https://internal.example/admin"
+    browser = _FakeCrawler({})
+    first = await _map_tool(browser, root)
+    second = await _map_tool(browser, root)
+
+    assert browser.calls == []
+    assert first == [{"url": root, "error": "Security Alert: Unsafe URL blocked"}]
+    assert second == first
+
+
+async def test_map_tool_caches_a_root_that_loaded(allow_hosts, tool_cache):
+    root = "https://map.example/docs"
+    child = "https://map.example/docs/page"
+    browser = _FakeCrawler({root: _crawled(200, links=[child]), child: _crawled(200)})
+    first = await _map_tool(browser, root)
+    second = await _map_tool(browser, root)
+
+    assert browser.calls == [root, child]  # the repeat was served from the cache
+    assert first == [{"url": root, "depth": 0}, {"url": child, "depth": 1}]
+    assert second == first
+
+
+async def test_map_tool_cache_key_leaves_out_format_and_stealth_it_ignores(
+    allow_hosts, tool_cache
+):
+    from wet.sources import crawler
+
+    root = "https://map.example/docs"
+    browser = _FakeCrawler({root: _crawled(200)})
+    get_crawler = AsyncMock(return_value=browser)
+    with patch.object(crawler, "_get_crawler", get_crawler):
+        first = json.loads(await crawler.sitemap([root], depth=1))
+    plain = await _map_tool(browser, root)
+    styled = await _map_tool(browser, root, format="html", stealth=True)
+
+    # map always runs the shared browser without stealth and returns bare URLs,
+    # so format and stealth cannot change its answer.
+    get_crawler.assert_awaited_once_with(stealth=False)
+    assert browser.calls == [root, root]  # the styled call was served from the cache
+    assert plain == first
+    assert styled == plain
+
+
+async def test_map_keeps_listing_linked_urls_whose_own_fetch_failed(
+    allow_hosts, monkeypatch
+):
+    from wet.sources import crawler
+
+    monkeypatch.setattr(crawler.settings, "respect_robots_txt", True)
+    root = "https://map.example/docs"
+    denied, broken = "https://map.example/private", "https://map.example/broken"
+    browser = _FakeCrawler(
+        {
+            root: _crawled(200, links=[denied, broken]),
+            denied: _crawled(403, success=False, error="Access denied by robots.txt"),
+            broken: RuntimeError("Browser has been closed"),
+        }
+    )
+    out = await _map(browser, [root], depth=1)
+
+    # Unchanged for linked URLs: a robots-denied one is dropped, one whose
+    # fetch raised stays listed as found.
+    assert browser.calls == [root, denied, broken]
+    assert out == [{"url": root, "depth": 0}, {"url": broken, "depth": 1}]
+
+
+async def test_map_root_reached_first_as_a_link_still_reports_its_failure(
+    allow_hosts,
+):
+    first_root, second_root = "https://site.example/a", "https://site.example/b"
+    browser = _FakeCrawler(
+        {
+            first_root: _crawled(200, links=[second_root]),
+            second_root: _crawled(503, success=False, error="Blocked: HTTP 503"),
+        }
+    )
+    out = await _map(browser, [first_root, second_root], depth=1)
+
+    assert browser.calls == [first_root, second_root]
+    assert out == [
+        {"url": first_root, "depth": 0},
+        {"url": second_root, "error": "Blocked: HTTP 503", "transient": True},
+    ]
+
+
 # ---------------------------------------------------------------------------
 # extract: the tls_spoof and local browser legs report how they failed
 # ---------------------------------------------------------------------------

@@ -126,11 +126,14 @@ result:
 timeout or navigation error) or HTTP 429/502/503/504 or 520-524. A crawl that
 contains such an entry is not cached, so calling again crawls again. Other
 failures (HTTP 404 or 500, a `robots.txt` denial, an unsafe URL) carry no
-`transient` field and are cached like any crawl result. Linked pages that fail
-are left out: a root that loaded but whose links all failed returns just the
-root page, and that result is cached. `max_pages` counts loaded pages only.
-Crawl does not use the extract retry or circuit breaker, so its entries never
-carry `retry_after`.
+`transient` field and are cached like any crawl result. A linked page that
+fails transiently gets the same `"transient": true` entry, so a crawl that is
+missing a page for a transient reason is not cached either. A linked page that
+fails definitively is left out: a root that loaded but whose links all failed
+definitively returns just the root page, and that result is cached.
+`max_pages` counts loaded pages only. Crawl does not use the extract retry or
+circuit breaker, so its entries never carry `retry_after`. A cached crawl is
+reused only for the same `urls`, `depth`, `max_pages`, `format` and `stealth`.
 
 ---
 
@@ -146,6 +149,16 @@ Discover site structure without extracting content.
 ```json
 {"action": "map", "urls": ["https://example.com"]}
 ```
+
+**Failures:** a root URL that could not be fetched gets an error entry instead
+of being listed as discovered, by the same rules as `crawl`:
+`"transient": true` (not cached) when there was no HTTP answer at all or HTTP
+429/502/503/504 or 520-524, and no `transient` field (cached) for HTTP 404 or
+500, a `robots.txt` denial or an unsafe URL. Linked URLs are listed as they are
+found, and their own fetch failures are not reported (with
+`RESPECT_ROBOTS_TXT=true`, a linked URL whose fetch failed is dropped). `map`
+never uses stealth and returns bare URLs, so `format` and `stealth` do not
+change its result or its cache entry.
 
 ---
 

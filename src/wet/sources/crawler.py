@@ -697,8 +697,9 @@ async def crawl(
         URL that could not be loaded gets a ``{"url": ..., "error": ...}``
         entry instead, with ``"transient": true`` when the failure was
         transient (no HTTP answer, or HTTP 429/502/503/504 or 520-524).
-        Linked pages that fail are left out. ``max_pages`` counts loaded
-        pages only.
+        A linked page that failed transiently gets the same entry; one that
+        failed definitively is left out. ``max_pages`` counts loaded pages
+        only.
     """
     logger.info(f"Crawling {len(urls)} URLs with depth={depth}")
 
@@ -780,8 +781,10 @@ async def crawl(
                     failure = {"error": str(e), "transient": True}
 
             # A root that could not be loaded must not vanish from the result:
-            # an empty list would be cached as a successful crawl.
-            if failure is not None and url in roots:
+            # an empty list would be cached as a successful crawl. A linked page
+            # that failed transiently is reported too, so the partial crawl is
+            # not cached; one that failed definitively is left out.
+            if failure is not None and (url in roots or failure.get("transient")):
                 all_results.append({"url": url, **failure})
 
     logger.info(f"Crawled {pages} pages")
@@ -801,12 +804,15 @@ async def sitemap(
         max_pages: Maximum pages to discover
 
     Returns:
-        JSON string with discovered URLs
+        JSON string with discovered URLs. A root URL that could not be
+        fetched gets a ``{"url": ..., "error": ...}`` entry instead, marked
+        ``"transient": true`` by the same rules as :func:`crawl`.
     """
     logger.info(f"Mapping {len(urls)} URLs")
 
     all_urls: list[dict[str, object]] = []
     visited: set[str] = set()
+    roots = set(urls)
 
     crawler = await _get_crawler(stealth=False)
     sem = _get_semaphore()
@@ -814,6 +820,9 @@ async def sitemap(
     for root_url in urls:
         if not is_safe_url(root_url):
             logger.warning(f"Skipping unsafe URL: {root_url}")
+            all_urls.append(
+                {"url": root_url, "error": "Security Alert: Unsafe URL blocked"}
+            )
             continue
 
         # Use deque for O(1) pops (BFS)
@@ -843,11 +852,15 @@ async def sitemap(
                         config=_crawler_run_config(),
                     )
 
-                    if settings.respect_robots_txt and not result.success:
+                    failure = _crawl_page_failure(result)
+                    if failure is not None and url in roots:
+                        # Report why instead of listing the root as discovered
+                        # (or dropping it): either would cache the failure as
+                        # a good map.
+                        site_urls[-1] = {"url": url, **failure}
+                    elif settings.respect_robots_txt and not result.success:
                         site_urls.pop()
-                        continue
-
-                    if result.success and current_depth < depth:
+                    elif result.success and current_depth < depth:
                         for link in result.links.get("internal", [])[:20]:
                             # Extract URL from dict if necessary
                             link_url = (
@@ -858,6 +871,9 @@ async def sitemap(
 
                 except Exception as e:
                     logger.debug(f"Error mapping {url}: {e}")
+                    if url in roots:
+                        # The browser gave no answer from the host.
+                        site_urls[-1] = {"url": url, "error": str(e), "transient": True}
 
         all_urls.extend(site_urls)
 

@@ -2117,6 +2117,8 @@ async def extract(  # noqa: PLR0913
                 "urls": sorted(urls),
                 "depth": depth,
                 "max_pages": max_pages,
+                "format": format,
+                "stealth": stealth,
             }
             cached = await _cache_get("crawl", cache_params)
             if cached:

@@ -262,12 +262,16 @@ async def test_sitemap_success():
 
 
 @pytest.mark.asyncio
-async def test_sitemap_robots_blocked_result_is_excluded_when_enabled(monkeypatch):
+async def test_sitemap_robots_blocked_root_is_a_definitive_error_when_enabled(
+    monkeypatch,
+):
     mock_crawler = MockAsyncWebCrawler()
-    mock_crawler.arun.return_value = MockCrawlerResult(
+    blocked = MockCrawlerResult(
         success=False,
         error_message="robots.txt disallows the URL",
     )
+    blocked.status_code = 403  # what Crawl4AI reports for a robots.txt denial
+    mock_crawler.arun.return_value = blocked
     monkeypatch.setattr(crawler.settings, "respect_robots_txt", True)
 
     with (
@@ -279,18 +283,22 @@ async def test_sitemap_robots_blocked_result_is_excluded_when_enabled(monkeypatc
     ):
         result_json = await crawler.sitemap(["https://safe.com"], depth=0)
 
-    assert json.loads(result_json) == []
+    assert json.loads(result_json) == [
+        {"url": "https://safe.com", "error": "robots.txt disallows the URL"}
+    ]
     assert mock_crawler.arun.await_args is not None
     assert mock_crawler.arun.await_args.kwargs["config"].check_robots_txt is True
 
 
 @pytest.mark.asyncio
-async def test_sitemap_failed_result_keeps_legacy_output_when_disabled(monkeypatch):
+async def test_sitemap_failed_root_is_reported_when_robots_disabled(monkeypatch):
     mock_crawler = MockAsyncWebCrawler()
-    mock_crawler.arun.return_value = MockCrawlerResult(
+    failed = MockCrawlerResult(
         success=False,
         error_message="robots.txt disallows the URL",
     )
+    failed.status_code = 403
+    mock_crawler.arun.return_value = failed
     monkeypatch.setattr(crawler.settings, "respect_robots_txt", False)
 
     with (
@@ -302,7 +310,9 @@ async def test_sitemap_failed_result_keeps_legacy_output_when_disabled(monkeypat
     ):
         result_json = await crawler.sitemap(["https://safe.com"], depth=0)
 
-    assert json.loads(result_json) == [{"url": "https://safe.com", "depth": 0}]
+    assert json.loads(result_json) == [
+        {"url": "https://safe.com", "error": "robots.txt disallows the URL"}
+    ]
     assert mock_crawler.arun.await_args is not None
     assert mock_crawler.arun.await_args.kwargs["config"].check_robots_txt is False
 
@@ -313,7 +323,9 @@ async def test_sitemap_unsafe_url():
         with patch("wet.sources.crawler._get_crawler", new_callable=AsyncMock):
             result_json = await crawler.sitemap(["http://unsafe.com"])
         data = json.loads(result_json)
-        assert len(data) == 0
+        assert data == [
+            {"url": "http://unsafe.com", "error": "Security Alert: Unsafe URL blocked"}
+        ]
 
 
 @pytest.mark.asyncio
@@ -328,7 +340,10 @@ async def test_sitemap_exception():
     ):
         result_json = await crawler.sitemap(["https://safe.com"])
         data = json.loads(result_json)
-        assert len(data) == 1  # Only root is added, crawling fails silently
+        # The root is reported as a transient error, not as a discovered URL
+        assert data == [
+            {"url": "https://safe.com", "error": "Unexpected error", "transient": True}
+        ]
 
 
 @pytest.mark.asyncio
