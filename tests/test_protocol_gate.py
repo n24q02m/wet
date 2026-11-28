@@ -517,6 +517,54 @@ class TestDocsImportSource:
         after = await multi_user_session.call_tool("search", {"action": "docs_status"})
         assert after.structured_content == before.structured_content
 
+    async def test_multi_user_server_refuses_after_the_config_changes(
+        self, multi_user_server: str, multi_user_session: ClientSession, tmp_path
+    ):
+        """The server keeps its start-up auth mode until it restarts.
+
+        Editing config.toml to ``no-auth`` does not turn off the per-user
+        tokens of a running server, so the import must stay refused too.
+        """
+        from fastmcp import Client
+        from fastmcp.client.transports import StreamableHttpTransport
+        from fastmcp_tasks.client import call_tool_task
+
+        from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+
+        docs = _gate_docs(tmp_path, "PROTOCOL-GATE-FLIP-MARKER-8d21")
+        args = {"source": str(docs), "library": "gate-docs"}
+        before = await multi_user_session.call_tool("search", {"action": "docs_status"})
+
+        config = tmp_path / "local-state" / ".n24q02m" / "wet" / "config.toml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                'auth = "multi"', 'auth = "no-auth"'
+            ),
+            encoding="utf-8",
+        )
+        # The settings cache is keyed by mtime: make sure the edit is seen.
+        mtime = config.stat().st_mtime + 5
+        os.utime(config, (mtime, mtime))
+
+        transport = StreamableHttpTransport(
+            multi_user_server, headers={"Authorization": f"Bearer {_GATE_TOKEN}"}
+        )
+        async with Client(transport) as client:
+            task = await call_tool_task(
+                client, "docs_import_source", args, raise_on_error=False
+            )
+            tasked = await task.result()
+        assert tasked.is_error, tasked
+        assert tasked.structured_content is not None, tasked
+        assert tasked.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        plain = await multi_user_session.call_tool("docs_import_source", args)
+        assert plain.is_error
+        assert plain.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        after = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        assert after.structured_content == before.structured_content
+
 
 # ---------------------------------------------------------------------------
 # Concurrency (bounded, offline-safe)

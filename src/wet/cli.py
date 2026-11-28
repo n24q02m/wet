@@ -848,6 +848,7 @@ def _cmd_docs_audit(args: argparse.Namespace) -> int:
 def _cmd_docs_import_source(args: argparse.Namespace) -> int:
     from wet import server
     from wet.handlers.docs_handlers import handle_docs_import_source
+    from wet.security import mark_external_payload
 
     # The operator runs this on the host, so it imports whatever the server's
     # auth mode; the MCP tool is what refuses users on a multi-user server.
@@ -865,7 +866,8 @@ def _cmd_docs_import_source(args: argparse.Namespace) -> int:
             multi_user=False,
         )
     )
-    _emit(result)
+    # Skipped paths and git errors are external text: mark them as the tool does.
+    _emit(mark_external_payload(result))
     return 1 if isinstance(result, dict) and result.get("error") else 0
 
 

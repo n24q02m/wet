@@ -17,6 +17,7 @@ import wet.docs_import as di
 from wet import server as srv
 from wet.db import DocsDB
 from wet.docs_import import SourceImportError, import_docs_source
+from wet.security import UNTRUSTED_SOURCE, UNTRUSTED_WARNING
 from wet.sources.docs import DocsQueryOptions, query_docs
 
 FIXTURES = Path(__file__).parent / "fixtures" / "docs_import"
@@ -30,6 +31,16 @@ def db(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(srv, "_docs_db", instance)
     yield instance
     instance.close()
+
+
+@pytest.fixture(autouse=True)
+def served_auth_mode(monkeypatch) -> None:
+    """Tools run as on a server started with ``auth = "no-auth"``.
+
+    The setattr also undoes, after each test, the mode a started server
+    records, so one test's server never decides for the next test.
+    """
+    monkeypatch.setattr(srv, "_served_auth_mode", "no-auth")
 
 
 @pytest.fixture
@@ -1720,33 +1731,84 @@ async def test_single_user_modes_still_import(
 
 def _multi_user_config(tmp_path: Path) -> None:
     """Write an instance config that runs the server with ``auth = "multi"``."""
+    from hull_core.auth.tokens import hash_token
+
     from wet.runtime import wet_config_path
 
-    users = _write(tmp_path / "users.toml", "")
+    users = _write(
+        tmp_path / "users.toml",
+        f'[users.alice]\ntoken_hash = "{hash_token("test-token")}"\n'
+        'enabled = true\nnamespace = "alice"\n',
+    )
     _write(
         wet_config_path(),
         f'[server]\nauth = "multi"\nusers_file = {json.dumps(users.as_posix())}\n',
     )
 
 
-async def test_multi_user_config_refuses_a_call_without_a_request_identity(
+def _single_user_config() -> None:
+    """Rewrite the instance config to ``auth = "no-auth"``, seen at once."""
+    from wet.runtime import hull_settings, wet_config_path
+
+    path = _write(wet_config_path(), '[server]\nauth = "no-auth"\n')
+    # The settings cache is keyed by mtime: make sure the edit is seen.
+    mtime = path.stat().st_mtime + 5
+    os.utime(path, (mtime, mtime))
+    assert hull_settings().server.auth == "no-auth"
+
+
+async def test_multi_user_server_refuses_a_call_without_a_request_identity(
     db: DocsDB, area: Path, no_embed, tmp_path: Path
 ) -> None:
     """A tool run as a background task may not see the caller's identity.
 
-    The configured auth mode refuses the import there all the same.
+    The auth mode the server started with refuses the import there all the
+    same, also once config.toml no longer says multi: the running server
+    still authenticates every request against its users file.
     """
     from hull_core.auth.context import current_user
 
     from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+    from wet.runtime import hull_settings
 
     tree = area / "unbound"
     _write(tree / "page.md", "# Page\n\nunbound caller wording\n")
     _multi_user_config(tmp_path)
+    srv.build_http_app(hull_settings())
+    _single_user_config()
     assert current_user().mode == "no-auth"  # no request identity is bound
     out = payload(await srv.docs_import_source(source=str(tree), library="unbound"))
     assert out["error"] == MULTI_USER_IMPORT_DISABLED
     assert _chunks(db) == []
+
+
+async def test_unknown_served_auth_mode_refuses_the_import(
+    db: DocsDB, area: Path, no_embed, monkeypatch
+) -> None:
+    """A process that has not started serving cannot tell its auth mode."""
+    from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+
+    tree = area / "unserved"
+    _write(tree / "page.md", "# Page\n\nunserved wording\n")
+    monkeypatch.setattr(srv, "_served_auth_mode", None)
+    out = payload(await srv.docs_import_source(source=str(tree), library="unserved"))
+    assert out["error"] == MULTI_USER_IMPORT_DISABLED
+    assert _chunks(db) == []
+
+
+@pytest.mark.parametrize("auth", ["multi", "no-auth"])
+def test_stdio_server_records_the_configured_auth_mode(
+    tmp_path: Path, monkeypatch, auth: str
+) -> None:
+    from unittest.mock import patch
+
+    if auth == "multi":
+        _multi_user_config(tmp_path)
+    else:
+        _single_user_config()
+    with patch.object(srv.mcp, "run"):
+        srv.run_stdio()
+    assert srv._served_auth_mode == auth
 
 
 def test_cli_import_source_on_a_multi_user_host(
@@ -1809,11 +1871,16 @@ def test_cli_import_source(db: DocsDB, area: Path, no_embed, capsys) -> None:
     assert code == 0
     assert out["documents"] == 1
     assert out["library"] == "cli-docs"
+    # Skipped paths and git errors carry external text, so the CLI output
+    # keeps the untrusted-content markers the MCP tool adds.
+    assert out["_untrusted_source"] == UNTRUSTED_SOURCE
+    assert out["_untrusted_warning"] == UNTRUSTED_WARNING
 
     code = main(["docs", "import-source", str(tree / "missing")])
     out = json.loads(capsys.readouterr().out)
     assert code == 1
     assert out["error"].startswith("Error: ")
+    assert out["_untrusted_source"] == UNTRUSTED_SOURCE
 
 
 # ---------------------------------------------------------------------------

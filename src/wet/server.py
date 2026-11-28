@@ -101,6 +101,10 @@ _backend_init_task: asyncio.Task | None = None
 # insisted on the configured 8000.
 _effective_bind: tuple[str, int] | None = None
 
+# The auth mode this process serves with, recorded when it starts serving
+# (:func:`build_http_app`, :func:`run_stdio`). None until then.
+_served_auth_mode: str | None = None
+
 # Strong references to fire-and-forget background tasks. asyncio keeps only a
 # WEAK reference to a running task, so a task whose handle is discarded can be
 # garbage-collected mid-flight and simply stop. Holding it here until it
@@ -2099,15 +2103,13 @@ async def docs_import_source(  # noqa: PLR0913
     from hull_core.auth.context import current_user
 
     from wet.handlers.docs_handlers import handle_docs_import_source
-    from wet.runtime import hull_settings
 
     # docs.db is one store shared by every user: on a multi-user server no
-    # user may write it, whatever the source. The configured auth mode
-    # decides too, not only the request identity: a tool run as a background
-    # task may not see the caller's identity.
-    multi_user = (
-        hull_settings().server.auth == "multi" or current_user().mode == "multi"
-    )
+    # user may write it, whatever the source. The auth mode the server
+    # started with decides too, not only the request identity: a tool run as
+    # a background task may not see the caller's identity. An unknown mode
+    # counts as multi-user.
+    multi_user = _served_auth_mode in (None, "multi") or current_user().mode == "multi"
     return await handle_docs_import_source(
         _docs_db,
         source,
@@ -3839,14 +3841,20 @@ def build_http_app(settings=None):
     the identity to a contextvar that tools read with
     :func:`hull_core.auth.context.current_user`.
     """
+    global _served_auth_mode
+
     from hull_core.auth.asgi import HullAuthMiddleware
     from starlette.applications import Starlette
     from starlette.routing import Mount
 
-    from wet.runtime import build_authenticator
+    from wet.runtime import build_authenticator, hull_settings
 
+    settings = settings if settings is not None else hull_settings()
     inner = mcp.http_app(path="/mcp", transport="streamable-http")
     authenticator = build_authenticator(settings)
+    # The authenticator keeps this mode until the process restarts, whatever
+    # config.toml says later, so tools read it here rather than from the file.
+    _served_auth_mode = settings.server.auth
     app = HullAuthMiddleware(inner, authenticator)
     return Starlette(
         lifespan=inner.router.lifespan_context, routes=[Mount("/", app=app)]
@@ -3936,6 +3944,12 @@ def run_server_blocking(
 
 def run_stdio() -> None:
     """Run the MCP server over stdio transport (stderr-only logging)."""
+    global _served_auth_mode
+
+    from wet.runtime import hull_settings
+
+    # stdio has no authenticator; the configured mode still decides.
+    _served_auth_mode = hull_settings().server.auth
     logger.remove()
     logger.add(sys.stderr, level=settings.log_level, diagnose=False)
     mcp.run(transport="stdio")
