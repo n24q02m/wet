@@ -351,6 +351,12 @@ async def _lifespan_startup() -> asyncio.Task | None:
 
     logger.info("Starting WET MCP Server...")
 
+    # Tool manifest signature check (TOOL_MANIFEST_VERIFY); strict refuses to
+    # start when the advertised tool surface is not the signed one.
+    from wet.tool_manifest import check_tool_manifest
+
+    await check_tool_manifest(mcp)
+
     # Warn about GitHub token for library docs discovery
     if not (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")):
         # Try to get token from gh CLI (GitHub CLI)
@@ -747,6 +753,20 @@ async def _embed_batch(texts: list[str]) -> list[list[float]] | None:
             "Check the [models.embed] cell in ~/.wet/config.toml."
         )
         raise
+
+
+async def _import_embed_batch(texts: list[str]) -> list[list[float]] | None:
+    """Embedder for ``docs_import_source``: None when no backend is configured,
+    bounded by the same wave budget as a background index run."""
+    await _wait_for_backend_init()
+
+    from wet.embedder import resolve_embed_backend_for_request
+
+    if resolve_embed_backend_for_request() is None:
+        return None
+    return await asyncio.wait_for(
+        _embed_batch(texts), timeout=_embed_run_timeout(len(texts))
+    )
 
 
 async def _rerank_results(
@@ -1295,7 +1315,7 @@ async def search(  # noqa: PLR0913
     - research: Academic/scientific search via the SEARCH_BACKENDS chain (science category; results tagged arxiv/google_scholar/pubmed/doi). Example: search(action="research", query="transformer attention mechanism")
     - docs: Search library documentation with auto-indexing. Example: search(action="docs", query="how to create routes", library="fastapi")
     - docs_resolve: Free-form library name to ranked library_id list. Example: search(action="docs_resolve", query="react")
-    - docs_query: Version-aware library docs query honoring project lock + token cap. Example: search(action="docs_query", library="react", version="latest", topic="useState", query="how to set initial state")
+    - docs_query: Version-aware library docs query honoring project lock + token cap; version may be a range (`^18`, `>=2,<3`, `~1.2`) resolved to the highest indexed match. Example: search(action="docs_query", library="react", version="latest", topic="useState", query="how to set initial state")
     - docs_lock_project: Detect project manifests and lockfiles (`pyproject.toml`, `uv.lock`, `package-lock.json`, etc.) for Cabinets isolation. Example: search(action="docs_lock_project", project_path="/repo/my-app")
     - docs_status: Inspect local docs index counts (libraries, indexed versions, chunks). Example: search(action="docs_status")
     - docs_audit: Audit project dependencies against indexed local docs. Example: search(action="docs_audit", project_path="/repo/my-app")
@@ -1891,6 +1911,7 @@ async def search(  # noqa: PLR0913
             # Honor Cabinets project lock when project_path is supplied AND
             # the caller did not explicitly pin a version.
             lock_pin: str | None = None
+            lock_ecosystem: str | None = None
             if project_path and not version:
                 lock_entry = await asyncio.to_thread(
                     _docs_db.get_project_context, project_path
@@ -1899,6 +1920,7 @@ async def search(  # noqa: PLR0913
                     for locked in lock_entry.get("locked_libraries", []):
                         if locked.get("id") in (lib_id, library, library.lower()):
                             lock_pin = locked.get("version")
+                            lock_ecosystem = locked.get("ecosystem")
                             break
                     await asyncio.to_thread(
                         _docs_db.touch_project_context, project_path
@@ -1906,13 +1928,49 @@ async def search(  # noqa: PLR0913
             if lock_pin:
                 effective_version = lock_pin
 
+            # A pin may be an exact version or a range (^18, >=2,<3, ~1.2).
+            # Resolve it once to the highest indexed version that satisfies
+            # it so the response states which version actually answered.
+            resolution: dict | None = None
+            resolved_version: str | None = None
+            if effective_version and effective_version != "latest":
+                outcome = await asyncio.to_thread(
+                    _docs_db.resolve_version, lib_id, effective_version, lock_ecosystem
+                )
+                resolution = outcome.to_dict()
+                resolved_version = outcome.version
+                if resolved_version is None:
+                    if outcome.reason == "invalid_range":
+                        message = (
+                            f"Invalid version range {effective_version!r}: "
+                            f"{outcome.detail}"
+                        )
+                    else:
+                        message = (
+                            f"No indexed version of {resolved[0].get('name')} "
+                            f"satisfies {effective_version!r} ({outcome.detail})."
+                        )
+                    return {
+                        "library": resolved[0],
+                        "query": query,
+                        "version": effective_version,
+                        "topic": topic,
+                        "project_path": project_path,
+                        "lock_pin": lock_pin,
+                        "resolved_version": None,
+                        "version_resolution": resolution,
+                        "message": message,
+                        "results": [],
+                        "total": 0,
+                    }
+
             results = await asyncio.to_thread(
                 query_docs,
                 _docs_db,
                 lib_id,
                 query,
                 DocsQueryOptions(
-                    version=effective_version,
+                    version=resolved_version or effective_version,
                     topic=topic,
                     limit=limit,
                 ),
@@ -1924,6 +1982,8 @@ async def search(  # noqa: PLR0913
                 "topic": topic,
                 "project_path": project_path,
                 "lock_pin": lock_pin,
+                "resolved_version": resolved_version,
+                "version_resolution": resolution,
                 "results": results,
                 "total": len(results),
             }
@@ -1985,9 +2045,75 @@ async def search(  # noqa: PLR0913
                     "docs_query (version-aware docs query with token cap), "
                     "docs_lock_project (Cabinets project isolation), "
                     "similar (find related pages). "
+                    "To import docs from a git repo, directory or OpenAPI spec, "
+                    "use the `docs_import_source` tool. "
                     "If you want to read content from a URL, use the `extract` tool instead."
                 )
             }
+
+
+# ---------------------------------------------------------------------------
+# docs_import_source tool: write docs from a git repo, directory or spec
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+    task=build_task_config("optional"),
+)
+@_wrap_tool("docs_import_source")
+async def docs_import_source(  # noqa: PLR0913
+    source: str,
+    source_type: str | None = None,
+    library: str | None = None,
+    version: str | None = None,
+    include_globs: list[str] | None = None,
+    exclude_globs: list[str] | None = None,
+    split: str = "operation",
+) -> dict[str, Any]:
+    """Import library docs from a git repo, a directory or an OpenAPI spec into the docs store, so `search(action="docs_query")` can answer from them.
+
+    This tool WRITES: it replaces every chunk already stored for library@version in one transaction.
+
+    Sources:
+    - git repo: https or ssh URL (`#ref` picks a branch or tag) or a local repo path. Example: docs_import_source(source="https://github.com/org/repo.git#v2", library="my-lib", version="2.0.0")
+    - directory: a local folder of Markdown, MDX, reStructuredText or text files.
+    - OpenAPI 3.x / Swagger 2.0 spec: a local file or an https URL, split into one chunk per operation (or per tag).
+
+    Local paths are read only inside DOCS_IMPORT_ALLOWED_DIRS (default: the working and temp directories). On a multi-user server (auth=multi) the tool refuses every source, because the docs store is shared by all users.
+
+    Key parameters:
+    - source (required): what to import
+    - source_type: force the kind (git, dir, openapi) instead of auto-detection
+    - library / version: the name to store under (defaults: a name derived from the source, and "latest"). Importing "latest" under a derived name replaces the chunks of a crawled library with the same name: pass an explicit library or version to keep both.
+    - include_globs / exclude_globs: file globs (default *.md, *.mdx, *.markdown, *.rst, *.txt)
+    - split: OpenAPI split, "operation" (default) or "tag"
+
+    Use `help` tool with tool_name="docs_import_source" for full parameter documentation.
+    """
+    from hull_core.auth.context import current_user
+
+    from wet.handlers.docs_handlers import handle_docs_import_source
+
+    # docs.db is one store shared by every user: on a multi-user server no
+    # user may write it, whatever the source.
+    return await handle_docs_import_source(
+        _docs_db,
+        source,
+        source_type=source_type,
+        library=library,
+        version=version,
+        include=include_globs,
+        exclude=exclude_globs,
+        split=split,
+        embed=_import_embed_batch,
+        multi_user=current_user().mode == "multi",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2506,15 +2632,16 @@ async def media(  # noqa: PLR0913
 async def help(tool_name: str = "search") -> str:
     """Get detailed documentation for any tool. Call this when you need full parameter reference or usage examples.
 
-    Valid tool_name values: search, extract, media, config.
+    Valid tool_name values: search, extract, media, config, docs_import_source.
 
     Quick guide -- which tool to use:
     - Need to FIND information? Use `search` (returns result listings with URLs)
     - Need to READ a page? Use `extract` (returns full page content from a URL)
     - Need media files? Use `media` (discover, download images/videos/audio)
     - Need server settings? Use `config` (status, cache, settings, warmup)
+    - Need to ADD library docs from a git repo, folder or OpenAPI spec? Use `docs_import_source` (writes to the docs store)
     """
-    allowed_tools = {"search", "extract", "media", "config"}
+    allowed_tools = {"search", "extract", "media", "config", "docs_import_source"}
     if tool_name not in allowed_tools:
         import difflib
 

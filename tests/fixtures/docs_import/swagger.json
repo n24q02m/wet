@@ -1,0 +1,44 @@
+{
+  "swagger": "2.0",
+  "info": {"title": "Legacy Users", "version": "0.9.1"},
+  "host": "api.example.invalid",
+  "basePath": "/v1",
+  "produces": ["application/json"],
+  "paths": {
+    "/users": {
+      "get": {
+        "operationId": "listUsers",
+        "summary": "List users",
+        "tags": ["users"],
+        "parameters": [
+          {"name": "page", "in": "query", "type": "integer", "description": "Page number."}
+        ],
+        "responses": {
+          "200": {
+            "description": "The users.",
+            "schema": {"type": "array", "items": {"$ref": "#/definitions/User"}}
+          }
+        }
+      },
+      "post": {
+        "operationId": "createUser",
+        "summary": "Create a user",
+        "tags": ["users"],
+        "consumes": ["application/json"],
+        "parameters": [
+          {"name": "body", "in": "body", "required": true, "schema": {"$ref": "#/definitions/User"}}
+        ],
+        "responses": {"201": {"description": "Created."}}
+      }
+    }
+  },
+  "definitions": {
+    "User": {
+      "type": "object",
+      "properties": {
+        "email": {"type": "string", "format": "email"},
+        "displayName": {"type": "string"}
+      }
+    }
+  }
+}

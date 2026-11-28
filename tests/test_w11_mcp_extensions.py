@@ -70,7 +70,7 @@ def test_server_registers_skills_and_tasks_extensions() -> None:
 async def test_long_running_tools_advertise_optional_tasks() -> None:
     """Long-running web tools configure optional task mode; fast tools do not."""
     tools = {t.name: t for t in await srv.mcp.list_tools()}
-    for name in ("search", "extract", "media"):
+    for name in ("search", "extract", "media", "docs_import_source"):
         assert tools[name].task_config.mode == "optional", (
             f"{name} missing optional task mode"
         )
@@ -340,7 +340,14 @@ async def _assert_skills_and_fallback(session: ClientSession) -> None:
     # Verify expected tools are listed on the wire
     tools_res = await session.list_tools()
     by_name = {t.name: t for t in tools_res.tools}
-    assert {"search", "extract", "media", "help", "config"}.issubset(by_name)
+    assert {
+        "search",
+        "extract",
+        "media",
+        "help",
+        "config",
+        "docs_import_source",
+    }.issubset(by_name)
 
     # Graceful fallback: plain ClientSession without tasks capability runs synchronously
     sync_res = await session.call_tool(

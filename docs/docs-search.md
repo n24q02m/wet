@@ -17,7 +17,9 @@ that no longer exist. A self-hosted indexed docs cache solves both:
   (dispatch `ci.yml` with `job=refresh-tier1`); Tier 2 ingests on first
   query.
 * **Version-aware**: every chunk is tagged with its `version_id`;
-  `docs_query(version="18.0.0")` filters strictly to React 18.
+  `docs_query(version="18.0.0")` filters strictly to React 18, and a
+  range such as `^18`, `>=2,<3` or `~1.2` resolves to the highest indexed
+  version that satisfies it (npm, PEP 440 / Poetry, Cargo and Go grammars).
 * **Project-aware (Cabinets)**: `docs_lock_project` pins the version
   set declared in your `pyproject.toml` / `package.json` / `go.mod` /
   `Cargo.toml`, so subsequent `docs_query` calls without an explicit
@@ -40,6 +42,7 @@ that no longer exist. A self-hosted indexed docs cache solves both:
 | `docs_resolve` | "Is this library indexed? Which library_id should I pass?" Disambiguates `next` (Next.js) vs `nextflow`, returns canonical metadata. |
 | `docs_query` | "Show me docs chunks for X about topic Y." Honors version pin (`version="18.0.0"`), topic filter (`topic="useState"`), and the 5000-token cap. If `project_path` is supplied AND no explicit `version`, the Cabinets lock wins. |
 | `docs_lock_project` | "Lock my project to its declared dependency versions." Walks `pyproject.toml` (PEP 621 + Poetry), `package.json` (deps + devDeps), `go.mod` (require blocks), `Cargo.toml` (deps + dev-deps + build-deps). Subsequent `docs_query` calls passing the same `project_path` honor the lock. |
+| `docs_import_source` (separate tool) | "Index docs that no registry knows about." Imports a git repository (public or private, `#ref` for a branch or tag), a local directory (include/exclude globs), or an OpenAPI 3.x / Swagger 2.0 spec split per operation or per tag. It writes to the docs store, so it is its own tool, `docs_import_source(source=...)`, not a `search` action. Disabled on a multi-user server (`auth = "multi"`). Also available as `wet docs import-source`. |
 
 ## Cabinets usage example
 
@@ -48,8 +51,10 @@ that no longer exist. A self-hosted indexed docs cache solves both:
 search(action="docs_lock_project", project_path="/repo/my-react-app")
 // -> {"project_path": "/repo/my-react-app",
 //     "locked_libraries": [
-//       {"id": "react", "name": "react", "version": "^18.3", "indexed": true},
-//       {"id": "next",  "name": "next",  "version": "^14",   "indexed": true},
+//       {"id": "react", "name": "react", "version": "^18.3", "ecosystem": "npm",
+//        "indexed": true, "resolved_version": "18.3.1", "resolution": "range"},
+//       {"id": "next",  "name": "next",  "version": "^14",   "ecosystem": "npm",
+//        "indexed": true, "resolved_version": "14.2.5", "resolution": "range"},
 //       {"id": "tailwindcss", ...}
 //     ],
 //     "total": 8, "indexed": 5}

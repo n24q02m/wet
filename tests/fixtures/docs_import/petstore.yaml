@@ -1,0 +1,154 @@
+openapi: 3.0.3
+info:
+  title: Petstore API
+  version: 1.4.0
+  description: Example pet store used by the docs import tests.
+tags:
+  - name: pets
+    description: Everything about your pets.
+  - name: store
+    description: Orders placed in the store.
+paths:
+  /pets:
+    parameters:
+      - $ref: '#/components/parameters/TraceId'
+    get:
+      operationId: listPets
+      summary: List all pets
+      description: Returns every pet the caller may see, newest first.
+      tags: [pets]
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: How many pets to return at most.
+          schema:
+            type: integer
+            format: int32
+            maximum: 100
+      responses:
+        '200':
+          description: A paged array of pets.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Pet'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createPet
+      summary: Create a pet
+      tags: [pets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewPet'
+      responses:
+        '201':
+          description: The pet was created.
+  /pets/{petId}:
+    get:
+      operationId: showPetById
+      summary: Info for a specific pet
+      tags: [pets]
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          description: The id of the pet to retrieve.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The pet.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pet'
+        '404':
+          description: No pet with that id.
+  /orders:
+    post:
+      operationId: placeOrder
+      summary: Place an order for a pet
+      tags: [store]
+      deprecated: true
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Order'
+      responses:
+        '200':
+          description: The order was placed.
+  /health:
+    get:
+      summary: Health probe
+      responses:
+        '204':
+          description: The service is healthy.
+components:
+  parameters:
+    TraceId:
+      name: X-Trace-Id
+      in: header
+      description: Correlation id echoed back in responses.
+      schema:
+        type: string
+  responses:
+    Error:
+      description: Unexpected error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Pet:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+          description: The name given to the pet.
+        tag:
+          type: string
+        owner:
+          $ref: '#/components/schemas/Owner'
+    Owner:
+      type: object
+      properties:
+        name:
+          type: string
+        pets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Pet'
+    NewPet:
+      allOf:
+        - $ref: '#/components/schemas/Pet'
+        - type: object
+          properties:
+            nickname:
+              type: string
+    Order:
+      type: object
+      properties:
+        petId:
+          type: integer
+        status:
+          type: string
+          enum: [placed, approved, delivered]
+    Error:
+      type: object
+      properties:
+        code:
+          type: integer
+        message:
+          type: string
