@@ -850,6 +850,136 @@ async def test_git_clone_stops_at_the_byte_ceiling(
     assert _chunks(db) == []
 
 
+_HOLD = """
+import pathlib, sys, time
+with open(pathlib.Path(sys.argv[1], "objects", "tmp_pack"), "wb") as held:
+    held.write(b"x")
+    held.flush()
+    time.sleep(1.5)
+"""
+
+
+async def test_clone_dir_is_removed_once_a_stopped_git_lets_go(
+    db: DocsDB, area: Path, monkeypatch
+) -> None:
+    """A killed process can hold its files for a moment (Windows blocks the delete)."""
+    import sys
+    import time
+
+    repo = area / "repo"
+    (repo / ".git").mkdir(parents=True)
+    created: list[str] = []
+    holders: list[subprocess.Popen] = []
+    real_mkdtemp = di.tempfile.mkdtemp
+
+    def _tracking_mkdtemp(*args, **kwargs):
+        path = real_mkdtemp(*args, **kwargs)
+        created.append(path)
+        return path
+
+    def _stopped_clone(args, **kwargs):
+        watch = Path(kwargs["watch"])
+        (watch / "objects").mkdir()
+        holders.append(subprocess.Popen([sys.executable, "-c", _HOLD, str(watch)]))
+        deadline = time.monotonic() + 20
+        while not (watch / "objects" / "tmp_pack").exists():
+            assert time.monotonic() < deadline, "the holder never opened its file"
+            time.sleep(0.02)
+        raise SourceImportError(
+            "repository is larger than 1 bytes (the clone was stopped)"
+        )
+
+    monkeypatch.setattr(di.tempfile, "mkdtemp", _tracking_mkdtemp)
+    monkeypatch.setattr(di, "_run_git", _stopped_clone)
+    try:
+        with pytest.raises(SourceImportError, match="larger than 1 bytes"):
+            await import_docs_source(db, str(repo))
+    finally:
+        for holder in holders:
+            holder.wait(timeout=20)
+    assert created and all(not Path(p).exists() for p in created)
+
+
+def test_clone_dir_removal_gives_up_with_a_warning(tmp_path: Path, monkeypatch) -> None:
+    from loguru import logger
+
+    stuck = tmp_path / "wet-docs-import-stuck"
+    stuck.mkdir()
+    attempts: list[str] = []
+
+    def _locked(path, *args, **kwargs):
+        attempts.append(str(path))
+        raise PermissionError(13, "in use", str(path))
+
+    monkeypatch.setattr(di, "_CLONE_CLEANUP_WAIT_S", 0.3)
+    monkeypatch.setattr(di.shutil, "rmtree", _locked)
+    warnings: list[str] = []
+    sink = logger.add(lambda m: warnings.append(str(m)), level="WARNING")
+    try:
+        di._remove_clone_dir(str(stuck))  # never raises: it runs in a finally
+    finally:
+        logger.remove(sink)
+    assert len(attempts) > 1
+    assert stuck.exists()
+    assert any(str(stuck) in w and "could not be removed" in w for w in warnings)
+
+
+def test_clone_dir_removal_deletes_read_only_packs(tmp_path: Path) -> None:
+    import stat
+
+    clone = tmp_path / "wet-docs-import-ro"
+    (clone / "objects" / "pack").mkdir(parents=True)
+    pack = clone / "objects" / "pack" / "pack-1.pack"
+    pack.write_bytes(b"PACK")
+    pack.chmod(stat.S_IREAD)  # git writes its packs read-only
+    di._remove_clone_dir(str(clone))
+    assert not clone.exists()
+
+
+def test_clone_dir_removal_does_not_stop_at_a_failed_chmod(
+    tmp_path: Path, monkeypatch
+) -> None:
+    clone = tmp_path / "wet-docs-import-chmod"
+    clone.mkdir()
+    (clone / "HEAD").write_text("ref: refs/heads/main\n")
+
+    def _denied(*args, **kwargs):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(di.os, "chmod", _denied)
+    di._remove_clone_dir(str(clone))
+    assert not clone.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="taskkill stops the tree on Windows")
+def test_tree_kill_without_taskkill_still_kills_git(monkeypatch) -> None:
+    import sys
+
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+    def _missing(*args, **kwargs):
+        raise FileNotFoundError(2, "no taskkill")
+
+    monkeypatch.setattr(di.subprocess, "run", _missing)
+    try:
+        di._kill_process_tree(proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode is not None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are a POSIX feature")
+def test_tree_kill_of_a_group_that_has_already_exited() -> None:
+    import sys
+
+    proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    proc.wait()
+    di._kill_process_tree(proc)  # the group is gone: nothing to signal
+    assert proc.returncode == 0
+
+
 _GROW = """
 import pathlib, sys, time
 target = pathlib.Path(sys.argv[1]) / "objects.pack"
@@ -880,6 +1010,52 @@ def test_watched_run_kills_a_clone_that_outgrows_the_ceiling(tmp_path: Path) -> 
     size = (tmp_path / "objects.pack").stat().st_size
     time.sleep(0.3)
     assert (tmp_path / "objects.pack").stat().st_size == size
+
+
+# A parent that leaves the writing to a child, as the git wrapper on Windows
+# leaves the clone to the real git and git leaves packs to its helpers.
+_SPAWN_GROWER = """
+import pathlib, subprocess, sys
+child = subprocess.Popen([sys.executable, "-c", sys.argv[3], sys.argv[1]])
+pathlib.Path(sys.argv[2]).write_text(str(child.pid))
+child.wait()
+"""
+
+
+def test_watched_run_stops_every_process_the_clone_started(tmp_path: Path) -> None:
+    import sys
+    import time
+
+    import psutil
+
+    watch = tmp_path / "clone"
+    watch.mkdir()
+    pid_file = tmp_path / "helper.pid"
+    with pytest.raises(SourceImportError, match="larger than 200000 bytes"):
+        di._run_watched(
+            [sys.executable, "-c", _SPAWN_GROWER, str(watch), str(pid_file), _GROW],
+            sub="clone",
+            env=dict(os.environ),
+            timeout=60,
+            watch=watch,
+            max_bytes=200_000,
+        )
+    try:
+        helper = psutil.Process(int(pid_file.read_text()))
+    except psutil.NoSuchProcess:
+        helper = None
+    try:
+        # A stopped helper is gone at once; a surviving one writes for 30 s.
+        if helper is not None:
+            helper.wait(timeout=5)
+    except psutil.TimeoutExpired:
+        pytest.fail("a process started by the clone outlived the stop")
+    finally:
+        if helper is not None and helper.is_running():
+            helper.kill()
+    size = (watch / "objects.pack").stat().st_size
+    time.sleep(0.3)
+    assert (watch / "objects.pack").stat().st_size == size
 
 
 def test_watched_run_timeout_failure_and_missing_binary(tmp_path: Path) -> None:

@@ -52,8 +52,11 @@ import dataclasses
 import ipaddress
 import os
 import re
+import shutil
+import signal
 import socket
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -256,6 +259,9 @@ MAX_SPEC_BYTES = 10 * 1024 * 1024
 MAX_CLONE_BYTES = 256 * 1024 * 1024
 GIT_TIMEOUT = 120
 _CLONE_POLL_S = 0.1
+# A stopped clone's processes may hold files for a moment after the kill.
+_CLONE_CLEANUP_WAIT_S = 10.0
+_CLONE_CLEANUP_POLL_S = 0.05
 
 _MAX_GLOBS = 50
 _MAX_GLOB_LENGTH = 256
@@ -1121,7 +1127,13 @@ def _run_watched(
     with tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
-                cmd, env=env, stdin=subprocess.DEVNULL, stdout=err, stderr=err
+                cmd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=err,
+                stderr=err,
+                # Own process group, so a stop reaches every process git starts.
+                start_new_session=os.name != "nt",
             )
         except FileNotFoundError:
             raise SourceImportError("git is not installed or not on PATH") from None
@@ -1138,8 +1150,7 @@ def _run_watched(
                 stop = f"git {sub} timed out after {timeout}s"
             if stop is not None:
                 if returncode is None:
-                    proc.kill()
-                    proc.wait()
+                    _kill_process_tree(proc)
                 raise SourceImportError(stop)
             if returncode is not None:
                 break
@@ -1149,6 +1160,67 @@ def _run_watched(
             raise SourceImportError(
                 f"git {sub} failed: {detail or f'exit code {returncode}'}"
             )
+
+
+def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Kill git and every process it started, then reap git.
+
+    Killing git alone leaves its helpers running (upload-pack, index-pack, the
+    remote helper, and on Windows the real git behind the ``git.exe`` wrapper),
+    and they keep writing to the clone directory.
+    """
+    if os.name == "nt":
+        taskkill = os.path.join(
+            os.environ.get("WINDIR", "C:\\Windows"), "System32", "taskkill.exe"
+        )
+        try:
+            subprocess.run(  # nosec B603 - fixed argv, no shell
+                [taskkill, "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # proc.kill() below still stops git itself
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # the whole group has already exited
+    proc.kill()
+    proc.wait()
+
+
+def _remove_clone_dir(path: str) -> None:
+    """Delete a clone directory, waiting for a stopped git to let go of it.
+
+    A killed process holds its files until the system has torn it down, and
+    Windows refuses to delete an open file; git also makes its packs
+    read-only. This runs after the import has finished either way, so it
+    logs a warning instead of raising.
+    """
+    deadline = time.monotonic() + _CLONE_CLEANUP_WAIT_S
+    while os.path.lexists(path):
+        try:
+            for dirpath, _dirs, files in os.walk(path):
+                for name in files:
+                    try:
+                        os.chmod(
+                            os.path.join(dirpath, name), stat.S_IREAD | stat.S_IWRITE
+                        )
+                    except OSError:
+                        pass  # removed meanwhile, or the delete below reports it
+            shutil.rmtree(path)
+        except OSError as exc:
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    f"docs import: clone dir {path} could not be removed "
+                    f"({type(exc).__name__})"
+                )
+                return
+            time.sleep(_CLONE_CLEANUP_POLL_S)
 
 
 def _git_config_get(key: str, env: dict[str, str]) -> str:
@@ -1209,9 +1281,8 @@ def _collect_git(
     if src.pin:
         _require_pinning_git(env, limits.git_timeout)
         pin = ["-c", f"http.curloptResolve={src.pin}"]
-    with tempfile.TemporaryDirectory(
-        prefix="wet-docs-import-", ignore_cleanup_errors=True
-    ) as tmp:
+    tmp = tempfile.mkdtemp(prefix="wet-docs-import-")
+    try:
         args = ["-c", "http.followRedirects=false", *pin]
         args += ["clone", "--bare", "--quiet", "--depth", "1", "--single-branch"]
         # blob:limit=<n> leaves out blobs of n bytes or more.
@@ -1256,6 +1327,8 @@ def _collect_git(
             stdin=b"".join(oid + b"\n" for _, oid in wanted),
         )
         contents = _parse_cat_file_batch(blobs, len(wanted))
+    finally:
+        _remove_clone_dir(tmp)
     return [(rel, data) for (rel, _), data in zip(wanted, contents, strict=True)]
 
 
