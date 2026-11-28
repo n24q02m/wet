@@ -2,8 +2,8 @@
 
 Adds three concerns on top of the SearXNG result:
 
-1. ``normalize_query`` -- lightweight pre-search normalization (lowercase +
-   punctuation collapsing). NOT a synonym expansion: WordNet/nltk pulls in
+1. ``normalize_query`` -- lightweight pre-search normalization (Unicode NFC +
+   lowercase + punctuation collapsing). NOT a synonym expansion: WordNet/nltk pulls in
    ~30MB of data files and a heavy install. Synonym lookup is deferred to
    Phase 2 if metric targets are missed.
 
@@ -24,8 +24,12 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlparse
+
+from wet.sources.hosts import normalize_host
 
 # Punctuation characters we collapse to a single space during normalization.
 # Keeps alphanumerics + chars meaningful to search operators
@@ -40,13 +44,18 @@ _FRESHNESS_RATIO = 0.5
 
 
 def normalize_query(q: str) -> str:
-    """Lowercase + collapse punctuation/whitespace.
+    """NFC + lowercase + collapse punctuation/whitespace.
+
+    NFC comes first: a query typed or pasted in decomposed form carries
+    each tone mark as a separate combining character, which the punctuation
+    collapse would turn into a space ("hướng" -> "hu o ng"). Composed,
+    every Vietnamese letter is a single word character.
 
     No stemming, no synonym lookup. See module docstring for trade-offs.
     """
     if not q:
         return ""
-    lowered = q.strip().lower()
+    lowered = unicodedata.normalize("NFC", q).strip().lower()
     no_punct = _PUNCT_RE.sub(" ", lowered)
     return " ".join(no_punct.split())
 
@@ -98,6 +107,19 @@ def _source_domain(url: str) -> str:
     # Strip port and leading 'www.' for cleaner display.
     netloc = netloc.split(":", 1)[0]
     return netloc[4:] if netloc.startswith("www.") else netloc
+
+
+def host_in(domain: str, hosts: Iterable[str]) -> bool:
+    """Whether ``domain`` is one of ``hosts`` or a subdomain of one.
+
+    Matches on label boundaries ("notvnexpress.net" is not "vnexpress.net")
+    after ``normalize_host`` (case, trailing dot, IDN spelling) and ignores
+    a leading ``www.``.
+    """
+    host = normalize_host(domain.strip()).removeprefix("www.")
+    if not host:
+        return False
+    return any(host == h or host.endswith("." + h) for h in hosts)
 
 
 def freshness_signal(
@@ -184,12 +206,16 @@ def standardize_results(
 
 
 def search_ttl_seconds(time_range: str | None) -> int:
-    """TTL policy: 300s for time-filtered queries, 3600s otherwise.
+    """TTL policy of ``strategy="single"``: 300s time-filtered, 3600s otherwise.
 
     Time-filtered queries (e.g. ``time_range="day"``) should refresh more
-    aggressively because the user is asking for recent content.
+    aggressively because the user is asking for recent content. Both values
+    come from the cache's intent table (the lookup TTL and its time-filter
+    cap), so the policy has one source.
     """
-    return 300 if time_range else 3600
+    from wet.cache import ttl_for_intent
+
+    return ttl_for_intent("lookup", time_range=time_range)
 
 
 # Refinement (refine=true) quality gate: a round whose mean rerank score
