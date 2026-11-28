@@ -103,6 +103,11 @@ jobs:
       # load extensions, like the one `uvx --python 3.13` installs for users,
       # so macOS syncs onto it. Elsewhere this is uv's default preference.
       UV_PYTHON_PREFERENCE: ${{ matrix.os == 'macos-latest' && 'only-managed' || 'managed' }}
+      # Every leg runs on its matrix interpreter. Without this, uv takes the
+      # interpreter from .python-version (3.13), so the py3.11, py3.12 and py3.14
+      # legs all tested Python 3.13. With it, a leg that cannot install on its
+      # interpreter fails at uv sync instead of passing on another one.
+      UV_PYTHON: "${{ matrix.python-version }}"
 
     permissions:
       contents: read

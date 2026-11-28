@@ -52,8 +52,8 @@ streamable HTTP; with no server running they exit 2 and print a hint to run
 
 ## Cau hinh quan trong
 
-- **Python 3.13 bat buoc** -- 3.14+ KHONG tuong thich do SearXNG
-- `requires-python = "==3.13.*"` trong pyproject.toml
+- **Python 3.11 tro len** -- CI chay ma tran 3.11-3.14 tren dung interpreter cua tung leg (`UV_PYTHON`)
+- `requires-python = ">=3.11.5,<3.15"` trong pyproject.toml
 - Ruff: line-length 88, target py313, rules E/F/W/I/UP/B/C4, ignore E501
 - ty: lenient (unresolved-import, unresolved-attribute, possibly-missing-attribute all "ignore")
 
