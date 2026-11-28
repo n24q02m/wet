@@ -32,3 +32,7 @@ Dockerfile text
 
 # Immutable benchmark fixtures: byte-identical on every checkout (payload_sha256 pinned).
 tests/search_quality/fixtures/** -text
+
+# Bundled Agent Skills: skills/skills.digest.json pins the exact bytes of every
+# file, so the checkout must keep LF on every platform.
+skills/** text eol=lf
