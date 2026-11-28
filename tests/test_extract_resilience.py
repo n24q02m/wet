@@ -1022,7 +1022,7 @@ async def test_structured_extract_reports_url_errors_when_nothing_extracted():
 
 
 # ---------------------------------------------------------------------------
-# tool-level cache never stores open-circuit answers
+# tool-level cache never stores open-circuit or transient answers
 # ---------------------------------------------------------------------------
 
 
@@ -1039,6 +1039,15 @@ async def test_structured_extract_reports_url_errors_when_nothing_extracted():
             ),
             True,
         ),
+        (
+            json.dumps(
+                [
+                    {"url": "https://a.example/", "markdown": "ok"},
+                    {"url": "https://b.example/", "error": "x", "transient": True},
+                ]
+            ),
+            True,
+        ),
         (json.dumps([{"url": "https://a.example/", "error": "HTTP 404"}]), False),
         (json.dumps(["not a dict"]), False),
     ],
@@ -1047,3 +1056,68 @@ def test_payload_with_open_circuit_entry_is_not_cacheable(payload, is_error):
     from wet.server import _payload_is_error
 
     assert _payload_is_error(payload) is is_error
+
+
+@pytest.fixture
+def tool_cache(monkeypatch):
+    """The server's real per-sub web cache, under the isolated test HOME."""
+    from wet import server
+
+    cache = server._PerSubCache()
+    monkeypatch.setattr(server, "_web_cache", cache)
+    monkeypatch.setattr(server.settings, "tool_timeout", 0)
+    yield cache
+    cache.close()
+
+
+async def _extract_tool(agent, url):
+    """One ``extract(action="extract")`` tool call, cache lookup included."""
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    with patch.object(crawler, "_get_scraping_agent", AsyncMock(return_value=agent)):
+        result = await server.extract(action="extract", urls=[url])
+    [entry] = tool_payload(result)["results"]
+    return entry
+
+
+async def test_extract_tool_does_not_cache_transient_failure(
+    fast_retry, breaker_clock, allow_hosts, tool_cache
+):
+    calls: list[str] = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(503, text="down")
+
+    agent = _http_only_agent(handler)
+    url = "https://flaky.example/status/503?a=1"
+    first = await _extract_tool(agent, url)
+    second = await _extract_tool(agent, url)
+
+    assert len(calls) == 4  # the repeat reached the host again: 2 calls x 2 attempts
+    assert first["transient"] is True
+    assert second["transient"] is True
+    assert "retry_after" not in first
+
+
+async def test_extract_tool_still_caches_definitive_failure(
+    fast_retry, breaker_clock, allow_hosts, tool_cache
+):
+    calls: list[str] = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(404, text="missing")
+
+    agent = _http_only_agent(handler)
+    url = "https://up.example/gone"
+    first = await _extract_tool(agent, url)
+    second = await _extract_tool(agent, url)
+
+    assert len(calls) == 1  # the repeat was served from the cache
+    assert "error" in first
+    assert "transient" not in first
+    assert second == first

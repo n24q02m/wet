@@ -525,7 +525,11 @@ async def extract(
 
     Returns:
         JSON string of smart-chunks dicts (one per URL). Failed URLs
-        produce ``{"url": ..., "error": "..."}`` entries.
+        produce ``{"url": ..., "error": "..."}`` entries. A failure caused
+        by a transient error (connection error, timeout, HTTP
+        429/502/503/504 or 520-524) also carries ``"transient": true``; a
+        URL skipped because its host's circuit is open carries
+        ``retry_after`` (seconds) instead.
     """
     del format, scan_full_page, delay_before_return_html, page_timeout  # reserved
 
@@ -618,6 +622,9 @@ async def extract(
                     breaker.record_failure(
                         host, retry_after=outcome.retry_after, token=probe
                     )
+                    # Marks the failure as worth retrying, so callers and the
+                    # tool cache can tell it from a definitive answer (a 404).
+                    result["transient"] = True
                 return result
             finally:
                 # A no-op once the probe settled above.

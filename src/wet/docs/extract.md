@@ -68,7 +68,20 @@ fast-failed URL returns:
 {"url": "https://down.example/page", "error": "Circuit open for down.example: recent requests failed with transient errors; retry after 42s.", "retry_after": 42}
 ```
 
-A definitive answer such as HTTP 404 never trips the breaker, and one host's
+A URL whose fetch still fails on a transient error once its retries are spent
+(connection error, timeout, HTTP 429/502/503/504 or 520-524) returns its error
+with `"transient": true`:
+
+```json
+{"url": "https://flaky.example/page", "error": "All strategies failed for https://flaky.example/page: ...", "transient": true}
+```
+
+Neither answer is cached: calling again fetches the URL again, or fails fast
+while the host's circuit is open. A response that contains any such entry is
+not cached at all, so its successful URLs are fetched again too.
+
+A definitive answer such as HTTP 404 carries no `transient` field: it is
+cached like any other extract result and never trips the breaker. One host's
 failures never block another host. Hosts are compared after normalisation
 (letter case, a trailing dot, Unicode versus punycode spellings and IPv6
 literal forms), so every spelling of one host shares its breaker.

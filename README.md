@@ -277,7 +277,10 @@ failures its URLs return an error naming the host and a `retry_after`, for
 `EXTRACT_BREAKER_COOLDOWN` seconds (default 60), then one probe decides whether
 it recovers (with a cooldown of 0, every request after the threshold is a probe,
 one at a time). Cloudflare's origin-down statuses (HTTP 520-524) are not
-retried but count as transient failures for the breaker.
+retried but count as transient failures for the breaker. A URL that still fails
+on a transient error after its retries returns `"transient": true` with its
+error. Neither that answer nor an open-circuit one is cached, while a
+definitive failure such as HTTP 404 is.
 
 **Invisible tier + seeded identity** (opt-in) -- append `invisible` to
 `BROWSER_BACKENDS` to add a stealth-Firefox engine tier as the last escalation
