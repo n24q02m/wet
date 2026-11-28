@@ -59,6 +59,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -412,9 +413,15 @@ async def import_docs_source(
     if src.kind == "openapi":
         documents, chunks, name_hint = await _openapi_chunks(src, split, limits)
     else:
-        documents, chunks = await asyncio.to_thread(
-            _file_chunks, src, include_globs, exclude_globs, limits, skipped
-        )
+        # A cancelled import (Ctrl-C, a cancelled task) does not stop the
+        # worker thread, so this event tells it to stop git.
+        cancel = threading.Event()
+        try:
+            documents, chunks = await asyncio.to_thread(
+                _file_chunks, src, include_globs, exclude_globs, limits, skipped, cancel
+            )
+        finally:
+            cancel.set()
         name_hint = src.name_hint
     if not chunks:
         raise SourceImportError(
@@ -882,9 +889,10 @@ def _file_chunks(
     exclude: list[str],
     limits: _Limits,
     skipped: list[dict[str, str]],
+    cancel: threading.Event | None = None,
 ) -> tuple[int, list[dict]]:
     if src.kind == "git":
-        items = _collect_git(src, include, exclude, limits, skipped)
+        items = _collect_git(src, include, exclude, limits, skipped, cancel)
     else:
         items = _collect_dir(src.path or Path(), include, exclude, limits, skipped)
 
@@ -1061,11 +1069,13 @@ def _run_git(
     stdin: bytes | None = None,
     watch: str | Path | None = None,
     max_bytes: int = 0,
+    cancel: threading.Event | None = None,
 ) -> bytes:
     """Run git without a shell or a terminal; output is never logged.
 
     With ``watch``, git is stopped as soon as that directory holds more than
-    ``max_bytes`` (the clone byte ceiling) and nothing is returned.
+    ``max_bytes`` (the clone byte ceiling) or ``cancel`` is set, and nothing
+    is returned.
     """
     sub = _git_subcommand(args)
     if watch is not None:
@@ -1076,31 +1086,34 @@ def _run_git(
             timeout=timeout,
             watch=watch,
             max_bytes=max_bytes,
+            cancel=cancel,
         )
         return b""
-    io: dict[str, Any] = (
-        {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
-    )
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             ["git", *args],
             cwd=cwd,
             env=env,
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-            **io,
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
-    except subprocess.TimeoutExpired:
-        raise SourceImportError(f"git {sub} timed out after {timeout}s") from None
     except FileNotFoundError:
         raise SourceImportError("git is not installed or not on PATH") from None
+    with proc:
+        try:
+            out, err = proc.communicate(stdin, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # On Windows the git on PATH can be a wrapper that runs the real
+            # git, which killing the wrapper alone leaves running.
+            _kill_process_tree(proc)
+            raise SourceImportError(f"git {sub} timed out after {timeout}s") from None
     if proc.returncode != 0:
-        detail = _redact(proc.stderr.decode("utf-8", errors="replace").strip())
+        detail = _redact(err.decode("utf-8", errors="replace").strip())
         raise SourceImportError(
             f"git {sub} failed: {detail or f'exit code {proc.returncode}'}"
         )
-    return proc.stdout
+    return out
 
 
 def _dir_bytes(root: str | Path) -> int:
@@ -1122,8 +1135,10 @@ def _run_watched(
     timeout: float,
     watch: str | Path,
     max_bytes: int,
+    cancel: threading.Event | None = None,
 ) -> None:
-    """Run ``cmd`` until it exits, ``timeout`` passes or ``watch`` outgrows the cap."""
+    """Run ``cmd`` until it exits, ``timeout`` passes, ``watch`` outgrows the cap
+    or ``cancel`` is set."""
     with tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
@@ -1148,6 +1163,8 @@ def _run_watched(
                 stop = f"repository is larger than {max_bytes} bytes (the clone was stopped)"
             elif returncode is None and time.monotonic() >= deadline:
                 stop = f"git {sub} timed out after {timeout}s"
+            elif returncode is None and cancel is not None and cancel.is_set():
+                stop = f"git {sub} was stopped: the import was cancelled"
             if stop is not None:
                 if returncode is None:
                     _kill_process_tree(proc)
@@ -1187,8 +1204,10 @@ def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass  # the whole group has already exited
+        except (ProcessLookupError, PermissionError):
+            # The group has already exited; macOS answers EPERM instead of
+            # ESRCH once only zombies are left in it.
+            pass
     proc.kill()
     proc.wait()
 
@@ -1206,10 +1225,11 @@ def _remove_clone_dir(path: str) -> None:
         try:
             for dirpath, _dirs, files in os.walk(path):
                 for name in files:
+                    file = os.path.join(dirpath, name)
+                    if os.path.islink(file):
+                        continue  # chmod would change the link's target
                     try:
-                        os.chmod(
-                            os.path.join(dirpath, name), stat.S_IREAD | stat.S_IWRITE
-                        )
+                        os.chmod(file, stat.S_IREAD | stat.S_IWRITE)
                     except OSError:
                         pass  # removed meanwhile, or the delete below reports it
             shutil.rmtree(path)
@@ -1266,6 +1286,7 @@ def _collect_git(
     exclude: list[str],
     limits: _Limits,
     skipped: list[dict[str, str]],
+    cancel: threading.Event | None = None,
 ) -> list[tuple[str, bytes]]:
     """Shallow bare clone into a temp dir, then read matching blobs from HEAD.
 
@@ -1295,6 +1316,7 @@ def _collect_git(
             timeout=limits.git_timeout,
             watch=tmp,
             max_bytes=limits.max_clone_bytes,
+            cancel=cancel,
         )
         git_dir = f"--git-dir={tmp}"
         # A blob the filter left out is never fetched on demand: ls-tree runs

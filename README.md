@@ -448,7 +448,7 @@ credential flow in the CLI. Google Drive sync lives in
 - **Graceful fallbacks** -- Cloud → Local embedding, multi-tier crawling
 - **Error sanitization** -- No credentials in error messages
 - **File conversion sandboxing** -- Defaults to the working directory and temp dir; override with `CONVERT_ALLOWED_DIRS`
-- **Docs source import** -- `docs_import_source` is disabled on a multi-user server, reads local paths only inside `DOCS_IMPORT_ALLOWED_DIRS`, refuses credentials in URLs, private hosts and option-like refs, pins an `https` git clone to the addresses it checked (git 2.37 or newer; `ssh` and proxied clones resolve the host again and are not pinned), has the server leave out files over the 2 MiB cap, stops a clone past 256 MiB or 120 s, and caps file count and size
+- **Docs source import** -- `docs_import_source` is disabled on a multi-user server, reads local paths only inside `DOCS_IMPORT_ALLOWED_DIRS`, refuses credentials in URLs, private hosts and option-like refs, pins an `https` git clone to the addresses it checked (git 2.37 or newer; `ssh` and proxied clones resolve the host again and are not pinned), has the server leave out files over the 2 MiB cap, stops a clone past 256 MiB or 120 s or once the import is cancelled, and caps file count and size
 - **Signed tool manifest** -- `TOOL_MANIFEST_VERIFY=strict` refuses to start unless the advertised tool surface matches a Sigstore-signed manifest
 
 ## Build from Source

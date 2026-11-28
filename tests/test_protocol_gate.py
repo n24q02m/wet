@@ -354,8 +354,8 @@ def _gate_docs(tmp_path: Path, marker: str) -> Path:
 
 
 @pytest.fixture
-async def multi_user_session(searxng_server: str, tmp_path):
-    """A real wet HTTP server with ``auth = "multi"``, one user, one session."""
+async def multi_user_server(searxng_server: str, tmp_path):
+    """A real wet HTTP server with ``auth = "multi"`` and one user; yields its URL."""
     from hull_core.auth.tokens import hash_token
 
     env, state = _server_env(tmp_path, searxng_server)
@@ -382,13 +382,23 @@ async def multi_user_session(searxng_server: str, tmp_path):
     proc = spawn_wet_server(env, tmp_path / "server.log")
     try:
         _wait_until_up(port)
-        url = f"http://127.0.0.1:{port}/mcp"
-        headers = {"Authorization": f"Bearer {_GATE_TOKEN}"}
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        stop_supervised(proc)
+
+
+@pytest.fixture
+async def multi_user_session(multi_user_server: str):
+    """One plain MCP session (no tasks capability) as the multi-user server's user."""
+    headers = {"Authorization": f"Bearer {_GATE_TOKEN}"}
+    try:
         # The MCP client is built on httpx2, so the session uses its client.
         async with httpx2.AsyncClient(
             headers=headers, timeout=httpx2.Timeout(120.0)
         ) as client:
-            async with streamable_http_client(url, http_client=client) as (
+            async with streamable_http_client(
+                multi_user_server, http_client=client
+            ) as (
                 read_stream,
                 write_stream,
             ):
@@ -405,8 +415,6 @@ async def multi_user_session(searxng_server: str, tmp_path):
             )
         else:
             raise
-    finally:
-        stop_supervised(proc)
 
 
 class TestDocsImportSource:
@@ -468,6 +476,44 @@ class TestDocsImportSource:
             )
             assert r.is_error
             assert "multi-user server (auth=multi)" in r.structured_content["error"]
+        after = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        assert after.structured_content == before.structured_content
+
+    async def test_multi_user_server_refuses_an_import_run_as_a_task(
+        self, multi_user_server: str, multi_user_session: ClientSession, tmp_path
+    ):
+        """A background task is refused like a plain call.
+
+        A task worker may not see the caller's identity, so the refusal must
+        not depend on it.
+        """
+        from fastmcp import Client
+        from fastmcp.client.transports import StreamableHttpTransport
+        from fastmcp_tasks.client import call_tool_task
+
+        from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+
+        docs = _gate_docs(tmp_path, "PROTOCOL-GATE-TASK-MARKER-3c7f")
+        args = {"source": str(docs), "library": "gate-docs"}
+        before = await multi_user_session.call_tool("search", {"action": "docs_status"})
+
+        plain = await multi_user_session.call_tool("docs_import_source", args)
+        assert plain.is_error
+        assert plain.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        transport = StreamableHttpTransport(
+            multi_user_server, headers={"Authorization": f"Bearer {_GATE_TOKEN}"}
+        )
+        async with Client(transport) as client:
+            # call_tool_task raises unless the server really ran a task.
+            task = await call_tool_task(
+                client, "docs_import_source", args, raise_on_error=False
+            )
+            tasked = await task.result()
+        assert tasked.is_error, tasked
+        assert tasked.structured_content is not None, tasked
+        assert tasked.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
         after = await multi_user_session.call_tool("search", {"action": "docs_status"})
         assert after.structured_content == before.structured_content
 

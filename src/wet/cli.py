@@ -846,17 +846,23 @@ def _cmd_docs_audit(args: argparse.Namespace) -> int:
 
 
 def _cmd_docs_import_source(args: argparse.Namespace) -> int:
-    from wet.server import docs_import_source
+    from wet import server
+    from wet.handlers.docs_handlers import handle_docs_import_source
 
+    # The operator runs this on the host, so it imports whatever the server's
+    # auth mode; the MCP tool is what refuses users on a multi-user server.
     result = _run_in_process(
-        lambda: docs_import_source(
-            source=args.source,
+        lambda: handle_docs_import_source(
+            server._docs_db,
+            args.source,
             source_type=args.type,
             library=args.library,
             version=args.version,
-            include_globs=args.include,
-            exclude_globs=args.exclude,
+            include=args.include,
+            exclude=args.exclude,
             split=args.split,
+            embed=server._import_embed_batch,
+            multi_user=False,
         )
     )
     _emit(result)

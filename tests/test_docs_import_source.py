@@ -951,6 +951,39 @@ def test_clone_dir_removal_does_not_stop_at_a_failed_chmod(
     assert not clone.exists()
 
 
+def test_clone_dir_removal_leaves_a_link_target_alone(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import stat
+
+    target = tmp_path / "outside.txt"
+    target.write_text("keep", encoding="utf-8")
+    target.chmod(stat.S_IREAD)
+    clone = tmp_path / "wet-docs-import-link"
+    clone.mkdir()
+    try:
+        os.symlink(target, clone / "link")
+    except OSError:
+        pytest.skip("this account cannot create symlinks")
+    real_chmod = os.chmod
+    chmodded: list[str] = []
+
+    def _chmod(path, mode, **kwargs):
+        chmodded.append(os.fspath(path))
+        return real_chmod(path, mode, **kwargs)
+
+    # POSIX chmod follows a link to its target; Windows changes the link.
+    monkeypatch.setattr(di.os, "chmod", _chmod)
+    try:
+        di._remove_clone_dir(str(clone))
+        assert str(clone / "link") not in chmodded
+        assert not clone.exists()
+        assert target.read_text(encoding="utf-8") == "keep"
+        assert not target.stat().st_mode & stat.S_IWRITE
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="taskkill stops the tree on Windows")
 def test_tree_kill_without_taskkill_still_kills_git(monkeypatch) -> None:
     import sys
@@ -978,6 +1011,28 @@ def test_tree_kill_of_a_group_that_has_already_exited() -> None:
     proc.wait()
     di._kill_process_tree(proc)  # the group is gone: nothing to signal
     assert proc.returncode == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are a POSIX feature")
+def test_tree_kill_when_the_group_refuses_the_signal(monkeypatch) -> None:
+    """macOS answers EPERM for a group left with only zombies; git still dies."""
+    import sys
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True
+    )
+
+    def _eperm(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(di.os, "killpg", _eperm)
+    try:
+        di._kill_process_tree(proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert proc.returncode is not None
 
 
 _GROW = """
@@ -1056,6 +1111,65 @@ def test_watched_run_stops_every_process_the_clone_started(tmp_path: Path) -> No
     size = (watch / "objects.pack").stat().st_size
     time.sleep(0.3)
     assert (watch / "objects.pack").stat().st_size == size
+
+
+def test_watched_run_stops_git_once_the_import_is_cancelled(tmp_path: Path) -> None:
+    import sys
+    import threading
+    import time
+
+    cancel = threading.Event()
+    timer = threading.Timer(0.3, cancel.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(SourceImportError, match="the import was cancelled"):
+            di._run_watched(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                sub="clone",
+                env=dict(os.environ),
+                timeout=60,
+                watch=tmp_path,
+                max_bytes=1_000_000,
+                cancel=cancel,
+            )
+    finally:
+        timer.cancel()
+    assert time.monotonic() - started < 20
+
+
+async def test_a_cancelled_import_stops_the_clone(
+    db: DocsDB, area: Path, monkeypatch
+) -> None:
+    """Cancelling the import (Ctrl-C, a cancelled task) reaches the worker thread."""
+    import asyncio
+    import threading
+
+    started = threading.Event()
+    stopped: list[bool] = []
+
+    def _blocking_clone(args, **kwargs):
+        if args == ["--version"]:
+            return b"git version 2.56.0\n"
+        started.set()
+        stopped.append(kwargs["cancel"].wait(10))
+        raise SourceImportError("git clone was stopped: the import was cancelled")
+
+    monkeypatch.setattr(di, "_run_git", _blocking_clone)
+    monkeypatch.setattr(di, "_url_is_public", lambda target, allow_private=False: True)
+    monkeypatch.setattr(di, "_resolve_host", lambda host: [_PUBLIC_V4])
+    task = asyncio.create_task(
+        import_docs_source(db, "https://git.example.invalid/org/docs.git")
+    )
+    assert await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(200):
+        if stopped:
+            break
+        await asyncio.sleep(0.05)
+    assert stopped == [True]
 
 
 def test_watched_run_timeout_failure_and_missing_binary(tmp_path: Path) -> None:
@@ -1157,17 +1271,33 @@ def test_git_error_output_is_redacted() -> None:
 
 @needs_git
 def test_run_git_timeout_and_missing_binary(monkeypatch, tmp_path: Path) -> None:
-    def _timeout(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd="git", timeout=1)
+    class _Hung:
+        """A git that never answers."""
 
-    monkeypatch.setattr(di.subprocess, "run", _timeout)
+        def __init__(self, *args, **kwargs) -> None:
+            self.returncode = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc) -> None:
+            return None
+
+        def communicate(self, *args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="git", timeout=1)
+
+    killed: list[object] = []
+    monkeypatch.setattr(di.subprocess, "Popen", _Hung)
+    monkeypatch.setattr(di, "_kill_process_tree", killed.append)
     with pytest.raises(SourceImportError, match="timed out"):
         di._run_git(["status"], cwd=tmp_path, env={}, timeout=1)
+    # The whole tree is stopped: on Windows git.exe can be a wrapper.
+    assert len(killed) == 1 and isinstance(killed[0], _Hung)
 
     def _missing(*args, **kwargs):
         raise FileNotFoundError("git")
 
-    monkeypatch.setattr(di.subprocess, "run", _missing)
+    monkeypatch.setattr(di.subprocess, "Popen", _missing)
     with pytest.raises(SourceImportError, match="git is not installed"):
         di._run_git(["status"], cwd=tmp_path, env={}, timeout=1)
     assert di._git_config_get("core.sshCommand", {}) == ""
@@ -1586,6 +1716,56 @@ async def test_single_user_modes_still_import(
         reset_current_user(token)
     assert out["status"] == "imported"
     assert out["library"] == mode
+
+
+def _multi_user_config(tmp_path: Path) -> None:
+    """Write an instance config that runs the server with ``auth = "multi"``."""
+    from wet.runtime import wet_config_path
+
+    users = _write(tmp_path / "users.toml", "")
+    _write(
+        wet_config_path(),
+        f'[server]\nauth = "multi"\nusers_file = {json.dumps(users.as_posix())}\n',
+    )
+
+
+async def test_multi_user_config_refuses_a_call_without_a_request_identity(
+    db: DocsDB, area: Path, no_embed, tmp_path: Path
+) -> None:
+    """A tool run as a background task may not see the caller's identity.
+
+    The configured auth mode refuses the import there all the same.
+    """
+    from hull_core.auth.context import current_user
+
+    from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+
+    tree = area / "unbound"
+    _write(tree / "page.md", "# Page\n\nunbound caller wording\n")
+    _multi_user_config(tmp_path)
+    assert current_user().mode == "no-auth"  # no request identity is bound
+    out = payload(await srv.docs_import_source(source=str(tree), library="unbound"))
+    assert out["error"] == MULTI_USER_IMPORT_DISABLED
+    assert _chunks(db) == []
+
+
+def test_cli_import_source_on_a_multi_user_host(
+    db: DocsDB, area: Path, no_embed, tmp_path: Path, capsys
+) -> None:
+    """The operator imports on the host while the server runs auth=multi."""
+    from wet.cli import main
+
+    _multi_user_config(tmp_path)
+    tree = area / "operator"
+    _write(tree / "page.md", "# Page\n\noperator imported body\n")
+    code = main(["docs", "import-source", str(tree), "--library", "operator-docs"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0, out
+    assert (out["status"], out["library"], out["documents"]) == (
+        "imported",
+        "operator-docs",
+        1,
+    )
 
 
 async def test_server_embed_adapter(monkeypatch) -> None:

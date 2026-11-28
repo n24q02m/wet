@@ -2099,9 +2099,15 @@ async def docs_import_source(  # noqa: PLR0913
     from hull_core.auth.context import current_user
 
     from wet.handlers.docs_handlers import handle_docs_import_source
+    from wet.runtime import hull_settings
 
     # docs.db is one store shared by every user: on a multi-user server no
-    # user may write it, whatever the source.
+    # user may write it, whatever the source. The configured auth mode
+    # decides too, not only the request identity: a tool run as a background
+    # task may not see the caller's identity.
+    multi_user = (
+        hull_settings().server.auth == "multi" or current_user().mode == "multi"
+    )
     return await handle_docs_import_source(
         _docs_db,
         source,
@@ -2112,7 +2118,7 @@ async def docs_import_source(  # noqa: PLR0913
         exclude=exclude_globs,
         split=split,
         embed=_import_embed_batch,
-        multi_user=current_user().mode == "multi",
+        multi_user=multi_user,
     )
 
 
