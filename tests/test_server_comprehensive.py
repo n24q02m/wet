@@ -69,6 +69,11 @@ def mock_settings():
         mock.embedding_dims = 768
         # For tests, pretend we don't have timeout so tasks run synchronously
         mock.tool_timeout = 0
+        # Mirror the real default (WET_AUTO_SEARXNG off). A bare MagicMock
+        # returns a truthy mock here, so the lifespan started the real warmup:
+        # first-run setup downloads browsers in a worker thread, and closing
+        # the event loop then waits on that thread past the test timeout.
+        mock.auto_searxng_enabled.return_value = False
         yield mock
 
 
@@ -124,21 +129,27 @@ async def test_lifespan():
         patch("wet.server.make_docs_db", return_value=MagicMock()),
         patch("wet.server.shutdown_crawler", new_callable=AsyncMock) as mock_shutdown,
         patch("wet.server.stop_searxng") as mock_stop,
+        patch("wet.server._warmup_searxng", new_callable=AsyncMock) as mock_warmup,
     ):
         async with server._lifespan(mock_fastmcp):
             pass
 
         mock_shutdown.assert_awaited_once()
         mock_stop.assert_called_once()
+        # The local SearXNG auto-start is off by default, so the lifespan must
+        # not start the warmup (first-run setup + SearXNG spawn).
+        mock_warmup.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_lifespan_skips_searxng_warmup_in_uvx_tool_venv():
+async def test_lifespan_skips_searxng_warmup_in_uvx_tool_venv(mock_settings):
     """Stdio uvx mode must NOT spawn SearXNG warmup task: search actions are
     gated to return a clear error message instead.  Spawning the Docker
     container during startup wastes resources for a feature the user can
     never use in this transport.
     """
+    # Opt in to the auto-start so the uvx check is what keeps warmup off.
+    mock_settings.auto_searxng_enabled.return_value = True
     mock_fastmcp = MagicMock()
     with (
         patch("wet.server._PerSubCache"),
@@ -156,8 +167,9 @@ async def test_lifespan_skips_searxng_warmup_in_uvx_tool_venv():
 
 
 @pytest.mark.asyncio
-async def test_lifespan_runs_searxng_warmup_outside_uvx():
+async def test_lifespan_runs_searxng_warmup_outside_uvx(mock_settings):
     """Non-uvx transports (Docker / dev .venv) keep the eager warmup."""
+    mock_settings.auto_searxng_enabled.return_value = True
     mock_fastmcp = MagicMock()
     with (
         patch("wet.server._PerSubCache"),
@@ -433,6 +445,9 @@ async def test_do_docs_search_new():
 
 
 def _force_local_searxng_startup(monkeypatch):
+    # A local SearXNG starts only when the auto-start is opted in and
+    # searxng is in the backend chain.
+    monkeypatch.setattr(server.settings, "auto_searxng_enabled", lambda: True)
     monkeypatch.setattr(
         server.search_backends, "chain_backend_names", lambda: ["searxng"]
     )
