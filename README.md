@@ -294,6 +294,45 @@ per capability (e.g. on a slim container that renders/searches/embeds via cloud
 backends only): `DISABLE_LOCAL_BROWSER`, `DISABLE_LOCAL_SEARCH`,
 `DISABLE_LOCAL_EMBED`, `DISABLE_LOCAL_RERANK`.
 
+**Docs source import** -- the `docs_import_source` tool and
+`wet docs import-source` index a git repository, a local directory or an
+OpenAPI/Swagger spec. The import writes: it replaces the chunks stored for
+`library`/`version` in one transaction, so it is its own tool (annotated
+destructive) rather than a `search` action. Local paths must sit inside
+`DOCS_IMPORT_ALLOWED_DIRS` (comma-separated absolute paths; default: the
+working directory and the temp dir). A multi-user server (`auth = "multi"`)
+refuses every import, local or remote, because the docs store is shared by
+all users; the server operator can still run `wet docs import-source` on the
+host. Remote git and spec hosts must resolve to public addresses
+unless `DOCS_IMPORT_ALLOW_PRIVATE=true`. Private repositories authenticate
+through your own git credential helper or ssh agent; wet never stores or logs
+credentials and refuses URLs that embed them.
+
+**Signed tool manifest** (opt-in) -- `wet manifest show` prints the canonical
+JSON of the tool surface (names, descriptions, schemas, annotations). Sign
+those bytes with any Sigstore client and point the server at the bundle:
+
+```bash
+pip install "n24q02m-wet[sigstore]"
+wet manifest show --output tool-manifest.json
+sigstore sign --bundle ~/.wet/tool-manifest.sigstore.json tool-manifest.json
+```
+
+`TOOL_MANIFEST_VERIFY` selects the startup check: `off` (default), `warn`
+(log a failure and start anyway; an unexpected error in the check itself is
+reported as status `error`) or `strict` (refuse to start on a missing or
+invalid bundle, a signature that does not cover the current tool surface, an
+unexpected signer, or any error in the check). `TOOL_MANIFEST_IDENTITY` and `TOOL_MANIFEST_ISSUER`
+name the expected signer (certificate identity and OIDC issuer; both are
+required), `TOOL_MANIFEST_BUNDLE` overrides the bundle path (default
+`tool-manifest.sigstore.json` in the data dir, `~/.wet/` unless `CACHE_DIR` is set). Verification is free and keyless; only
+the trust root refresh needs the network. Offline, `warn` reports
+`unverified (offline)` and `strict` refuses to start unless
+`TOOL_MANIFEST_TRUSTED_ROOT` points at a cached Sigstore `trusted_root.json`.
+Any change to a tool description or schema, including a dependency upgrade
+that renders schemas differently, needs a fresh signature; `wet manifest
+verify` checks a bundle without starting the server.
+
 **Auth** -- `[server] auth` in `~/.wet/config.toml` is `no-auth` (loopback only), `token` (store only `token_hash`, see `wet token hash`) or `multi` (per-user tokens). Server-host settings such as `OPENROUTER_API_KEY` belong to the process that runs `wet server start` (or the compose environment), not to the MCP client config.
 
 Example client config (add `headers` with the Bearer token for `token` / `multi`):
@@ -341,16 +380,17 @@ In-repo references (Spec F single source of truth: setup docs live in
 
 ## Tools
 
-5 MCP tools (3 domain + `config` + `help`). The legacy
+6 MCP tools (4 domain + `config` + `help`). The legacy
 `setup` tool merged into `config` action dispatch.
 
 | Tool | Description |
 |:-----|:------------|
-| `search` | Web (multi-backend metasearch), news, images, academic research (search chain with the `science` category), library docs (HyDE + FTS5), find similar pages. Includes `docs_resolve`, `docs_query` (version-aware + topic + 5000-token cap), `docs_lock_project` (manifests + all 12 ecosystem lockfiles), `docs_status`, `docs_audit`. |
+| `search` | Web (multi-backend metasearch), news, images, academic research (search chain with the `science` category), library docs (HyDE + FTS5), find similar pages. Includes `docs_resolve`, `docs_query` (version-aware with npm / PEP 440 / Cargo / Go range resolution + topic + 5000-token cap), `docs_lock_project` (manifests + all 12 ecosystem lockfiles), `docs_status` and `docs_audit`. |
 | `extract` | URL -> smart chunks dict (`clean_text` + `markdown` + `structured_data` + `code_blocks` + `metadata`) via `/llms.txt` fast-path + `hull_web` 5-strategy chain. Supports `batch`, `crawl`, `map`, `convert`, deterministic-first `extract_structured`, `agent` (sync or async `job_op`, with `steer` to redirect a running job), `interact`, semantic `diff`, and `monitor` watches/alerts. |
 | `media` | `list` (discover URLs from gallery pages), `download` (SSRF-safe). `analyze` was removed in v2.0.0 -- use `imagine-mcp.understand` instead |
+| `docs_import_source` | Write tool (annotated destructive): index a git repo, a local directory or an OpenAPI/Swagger spec into the docs store, replacing the chunks of `library`/`version` in one transaction. Disabled on a multi-user server. |
 | `config` | `status`, `set`, `cache_clear`, `docs_reindex`, `warmup` |
-| `help` | Per-tool documentation: `search`, `extract`, `media`, `config` |
+| `help` | Per-tool documentation: `search`, `extract`, `media`, `config`, `docs_import_source` |
 
 > **Media boundary**: For vision / audio understanding (image captioning,
 > OCR, audio transcription, video summarization), use
@@ -376,12 +416,15 @@ wet docs list                   # indexed library names (the input for `docs rei
 wet docs status                 # local docs database counts and recently indexed libraries
 wet docs audit [path]           # audit detected project manifests + lockfiles against docs.db
 wet docs reindex <library>      # drop the cached docs index for <library>; the next docs search re-indexes it
+wet docs import-source <source> # index a git repo (URL or clone, #ref), a local directory or an OpenAPI/Swagger spec
 
 wet doctor [--json]             # 12-point diagnostics check for runtime, SQLite, search providers, and browser fallback
 wet search "<query>"            # call the running server (or --local in-process); also accepts `docs-status` / `docs-audit`
 wet extract <url>               # extract/crawl/map/research/monitor URLs in-process
 wet extract --action agent --job-op steer --job-id <id> --add-focus pricing --exclude-source example.com
                                 # steer a running research job (also --remove-focus, --add-constraint, --remaining-depth)
+wet manifest show [--output f]  # print the canonical MCP tool manifest (the bytes to sign)
+wet manifest verify             # verify it against a Sigstore bundle; flags override TOOL_MANIFEST_*
 wet warmup                      # first-run setup (browser deps; SearXNG with WET_AUTO_SEARXNG), then check cloud model cells or pre-download local models
 ```
 
@@ -405,6 +448,8 @@ credential flow in the CLI. Google Drive sync lives in
 - **Graceful fallbacks** -- Cloud → Local embedding, multi-tier crawling
 - **Error sanitization** -- No credentials in error messages
 - **File conversion sandboxing** -- Defaults to the working directory and temp dir; override with `CONVERT_ALLOWED_DIRS`
+- **Docs source import** -- `docs_import_source` is disabled on a multi-user server, reads local paths only inside `DOCS_IMPORT_ALLOWED_DIRS`, refuses credentials in URLs, private hosts and option-like refs, pins an `https` git clone to the addresses it checked (git 2.37 or newer; `ssh` and proxied clones resolve the host again and are not pinned), has the server leave out files over the 2 MiB cap, stops a clone past 256 MiB or 120 s or once the import is cancelled, and caps file count and size
+- **Signed tool manifest** -- `TOOL_MANIFEST_VERIFY=strict` refuses to start unless the advertised tool surface matches a Sigstore-signed manifest
 
 ## Build from Source
 

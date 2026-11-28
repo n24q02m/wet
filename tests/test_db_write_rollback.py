@@ -130,6 +130,101 @@ def test_clear_version_chunks_failing_midway_keeps_the_vectors(tmp_path: Path):
     assert _count(db_path, "SELECT COUNT(*) FROM doc_chunks_vec", vec=True) == 1
 
 
+def _library_of(db: DocsDB, ver_id: str) -> str:
+    return db._conn.execute(
+        "SELECT library_id FROM versions WHERE id = ?", (ver_id,)
+    ).fetchone()[0]
+
+
+def test_replace_version_chunks_failing_midway_keeps_the_old_chunks(tmp_path: Path):
+    db_path = tmp_path / "docs.db"
+    db = DocsDB(db_path, embedding_dims=0)
+    try:
+        ver_id = _seed(db)
+        # The DELETE of the old chunks and the INSERT of the new batch share
+        # one transaction: the bad second row rolls the DELETE back as well.
+        with pytest.raises(sqlite3.IntegrityError):
+            db.replace_version_chunks(
+                ver_id,
+                _library_of(db, ver_id),
+                [{"content": "new row"}, {"content": None}],
+            )
+        db.upsert_library("unrelated")
+    finally:
+        db.close()
+
+    assert _later_commit_landed(db_path)
+    assert _count(db_path, "SELECT COUNT(*) FROM doc_chunks") == 1
+    assert (
+        _count(
+            db_path, "SELECT COUNT(*) FROM doc_chunks WHERE content = 'seeded alpha'"
+        )
+        == 1
+    )
+
+
+def test_replace_version_chunks_vector_failure_keeps_the_old_vectors(tmp_path: Path):
+    db_path = tmp_path / "docs.db"
+    db = DocsDB(db_path, embedding_dims=4)
+    try:
+        if not db._vec_enabled:
+            pytest.skip("sqlite-vec cannot be loaded in this interpreter")
+        ver_id = _seed(db, embeddings=[[0.1, 0.2, 0.3, 0.4]])
+        with pytest.raises(sqlite3.Error):
+            # A vector of the wrong width fails the vector INSERT, which runs
+            # after the old rows were deleted and the new chunk rows written.
+            db.replace_version_chunks(
+                ver_id,
+                _library_of(db, ver_id),
+                [{"content": "replacement"}],
+                embeddings=[[0.1, 0.2]],
+            )
+        db.upsert_library("unrelated")
+    finally:
+        db.close()
+
+    assert _later_commit_landed(db_path)
+    assert _count(db_path, "SELECT COUNT(*) FROM doc_chunks") == 1
+    assert _count(db_path, "SELECT COUNT(*) FROM doc_chunks_vec", vec=True) == 1
+
+
+def test_concurrent_replace_version_chunks_never_duplicates(tmp_path: Path):
+    import threading
+
+    db = DocsDB(tmp_path / "docs.db", embedding_dims=0)
+    try:
+        ver_id = _seed(db)
+        lib_id = _library_of(db, ver_id)
+        start = threading.Barrier(2, timeout=5)
+        errors: list[BaseException] = []
+
+        def _replace(tag: str) -> None:
+            try:
+                start.wait()
+                db.replace_version_chunks(
+                    ver_id,
+                    lib_id,
+                    [{"content": f"{tag} one"}, {"content": f"{tag} two"}],
+                )
+            except BaseException as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        threads = [threading.Thread(target=_replace, args=(t,)) for t in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert not errors
+        rows = db._conn.execute(
+            "SELECT content FROM doc_chunks WHERE version_id = ?", (ver_id,)
+        ).fetchall()
+    finally:
+        db.close()
+
+    contents = sorted(row[0] for row in rows)
+    assert contents in (["a one", "a two"], ["b one", "b two"])
+
+
 def test_connection_block_that_raises_leaves_no_write_behind(tmp_path: Path):
     db_path = tmp_path / "docs.db"
     db = DocsDB(db_path, embedding_dims=0)

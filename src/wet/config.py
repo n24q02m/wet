@@ -264,6 +264,19 @@ class Settings(BaseSettings):
         ""  # comma-separated absolute paths; empty = working dir + temp dir
     )
 
+    # Docs import from a git repo, a local directory or an OpenAPI spec
+    docs_import_allowed_dirs: str = (
+        ""  # comma-separated absolute paths; empty = working dir + temp dir
+    )
+    docs_import_allow_private: bool = False  # allow private/loopback hosts
+
+    # Sigstore verification of the MCP tool manifest (see wet.tool_manifest)
+    tool_manifest_verify: str = "off"  # off | warn | strict
+    tool_manifest_bundle: str = ""  # empty = <data dir>/tool-manifest.sigstore.json
+    tool_manifest_identity: str = ""  # expected signer identity (certificate SAN)
+    tool_manifest_issuer: str = ""  # expected OIDC issuer of that identity
+    tool_manifest_trusted_root: str = ""  # cached trusted_root.json for offline
+
     model_config = {"env_prefix": "", "case_sensitive": False}
 
     # --- Path helpers (aligned with the de-host storage layout) ---

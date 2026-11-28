@@ -36,3 +36,37 @@ async def handle_docs_audit(
         return await asyncio.to_thread(docs_audit, docs_db, Path(project_path), sub=sub)
     except FileNotFoundError as exc:
         return {"error": f"Error: project_path does not exist: {exc}"}
+
+
+MULTI_USER_IMPORT_DISABLED = (
+    "Error: docs_import_source is disabled on a multi-user server (auth=multi): "
+    "the docs store is shared by all users, so an import would replace docs "
+    "that every user reads. The server operator can import with "
+    "`wet docs import-source`."
+)
+
+
+async def handle_docs_import_source(
+    docs_db: Any, source: str | None, *, multi_user: bool = False, **kwargs: Any
+) -> dict[str, Any]:
+    """Import docs from a git repo, a local directory or an OpenAPI spec.
+
+    ``multi_user`` refuses every source before it is parsed or fetched.
+    """
+    if multi_user:
+        return {"error": MULTI_USER_IMPORT_DISABLED}
+    if not source:
+        return {
+            "error": (
+                "Error: source is required for docs_import_source. Example: "
+                'docs_import_source(source="https://github.com/org/repo.git")'
+            )
+        }
+    if docs_db is None:
+        return {"error": "Error: Docs database not initialized"}
+    from wet.docs_import import SourceImportError, import_docs_source
+
+    try:
+        return await import_docs_source(docs_db, source, **kwargs)
+    except SourceImportError as exc:
+        return {"error": f"Error: {exc}"}

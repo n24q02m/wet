@@ -30,6 +30,7 @@ from pathlib import Path
 from threading import Thread
 
 import httpx
+import httpx2
 import pytest
 from live_http import spawn_wet_server
 from mcp.client.session import ClientSession
@@ -334,6 +335,235 @@ class TestDomainRoundTrip:
         )
         text = parse_allow_error(r)
         assert marker in text, f"Converted output missing the marker: {text[:160]}"
+
+
+# ---------------------------------------------------------------------------
+# docs_import_source (offline): a real import, and the multi-user refusal
+# ---------------------------------------------------------------------------
+
+_GATE_TOKEN = "protocol-gate-user-token"  # test fixture value, not a credential
+
+
+def _gate_docs(tmp_path: Path, marker: str) -> Path:
+    docs = tmp_path / "gate-docs"
+    docs.mkdir()
+    (docs / "guide.md").write_text(
+        f"# Gate guide\n\n{marker} documents the import gate.\n", encoding="utf-8"
+    )
+    return docs
+
+
+@pytest.fixture
+async def multi_user_server(searxng_server: str, tmp_path):
+    """A real wet HTTP server with ``auth = "multi"`` and one user; yields its URL."""
+    from hull_core.auth.tokens import hash_token
+
+    env, state = _server_env(tmp_path, searxng_server)
+    env["DOCS_IMPORT_ALLOWED_DIRS"] = str(tmp_path)
+    users_file = tmp_path / "users.toml"
+    users_file.write_text(
+        "[users.alice]\n"
+        f'token_hash = "{hash_token(_GATE_TOKEN)}"\n'
+        'enabled = true\nnamespace = "alice"\n',
+        encoding="utf-8",
+    )
+    # Path.home() is the tmp instance home, so this is the server's config.
+    config_dir = state / ".n24q02m" / "wet"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text(
+        "[server]\n"
+        'host = "127.0.0.1"\n'
+        f"port = {env['WET_PORT']}\n"
+        'auth = "multi"\n'
+        f"users_file = {json.dumps(users_file.as_posix())}\n",
+        encoding="utf-8",
+    )
+    port = int(env["WET_PORT"])
+    proc = spawn_wet_server(env, tmp_path / "server.log")
+    try:
+        _wait_until_up(port)
+        yield f"http://127.0.0.1:{port}/mcp"
+    finally:
+        stop_supervised(proc)
+
+
+@pytest.fixture
+async def multi_user_session(multi_user_server: str):
+    """One plain MCP session (no tasks capability) as the multi-user server's user."""
+    headers = {"Authorization": f"Bearer {_GATE_TOKEN}"}
+    try:
+        # The MCP client is built on httpx2, so the session uses its client.
+        async with httpx2.AsyncClient(
+            headers=headers, timeout=httpx2.Timeout(120.0)
+        ) as client:
+            async with streamable_http_client(
+                multi_user_server, http_client=client
+            ) as (
+                read_stream,
+                write_stream,
+            ):
+                async with ClientSession(read_stream, write_stream) as session:
+                    await session.initialize()
+                    yield session
+    except (RuntimeError, ExceptionGroup) as exc:
+        msg = str(exc).lower()
+        if "cancel scope" in msg or "different task" in msg:
+            warnings.warn(
+                f"Suppressed teardown error: {exc}",
+                RuntimeWarning,
+                stacklevel=1,
+            )
+        else:
+            raise
+
+
+class TestDocsImportSource:
+    async def test_import_then_query_a_local_directory(
+        self, mcp_session: ClientSession, tmp_path
+    ):
+        """docs_import_source writes the store; docs_query then reads it."""
+        marker = "PROTOCOL-GATE-IMPORT-MARKER-5d2e"
+        docs = _gate_docs(tmp_path, marker)
+        r = await mcp_session.call_tool(
+            "docs_import_source",
+            {"source": str(docs), "library": "gate-docs", "version": "1.0.0"},
+        )
+        assert not r.is_error, parse_allow_error(r)
+        imported = r.structured_content
+        assert imported["status"] == "imported", imported
+        assert (imported["library"], imported["documents"]) == ("gate-docs", 1)
+
+        q = await mcp_session.call_tool(
+            "search",
+            {
+                "action": "docs_query",
+                "library": "gate-docs",
+                "version": "1.0.0",
+                "query": marker,
+            },
+        )
+        assert marker in parse_allow_error(q)
+
+    async def test_multi_user_server_refuses_local_paths(
+        self, multi_user_session: ClientSession, tmp_path
+    ):
+        docs = _gate_docs(tmp_path, "PROTOCOL-GATE-MULTI-MARKER-91ab")
+        r = await multi_user_session.call_tool(
+            "docs_import_source", {"source": str(docs), "library": "gate-docs"}
+        )
+        assert r.is_error
+        assert "auth=multi" in r.structured_content["error"]
+
+        status = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        # The server seeds known libraries at startup, but none has chunks and
+        # none is the refused import.
+        summary = status.structured_content
+        assert summary["chunks_total"] == 0, summary
+        assert "gate-docs" not in {lib["name"] for lib in summary["libraries"]}
+
+    async def test_multi_user_server_refuses_git_and_spec_urls(
+        self, multi_user_session: ClientSession
+    ):
+        """Remote sources are refused too: one user could replace any docs."""
+        before = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        # TEST-NET addresses: nothing is fetched whichever check refuses them.
+        for source in (
+            "https://192.0.2.10/facebook/react.git",
+            "https://192.0.2.10/openapi.yaml",
+        ):
+            r = await multi_user_session.call_tool(
+                "docs_import_source", {"source": source, "library": "react"}
+            )
+            assert r.is_error
+            assert "multi-user server (auth=multi)" in r.structured_content["error"]
+        after = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        assert after.structured_content == before.structured_content
+
+    async def test_multi_user_server_refuses_an_import_run_as_a_task(
+        self, multi_user_server: str, multi_user_session: ClientSession, tmp_path
+    ):
+        """A background task is refused like a plain call.
+
+        A task worker may not see the caller's identity, so the refusal must
+        not depend on it.
+        """
+        from fastmcp import Client
+        from fastmcp.client.transports import StreamableHttpTransport
+        from fastmcp_tasks.client import call_tool_task
+
+        from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+
+        docs = _gate_docs(tmp_path, "PROTOCOL-GATE-TASK-MARKER-3c7f")
+        args = {"source": str(docs), "library": "gate-docs"}
+        before = await multi_user_session.call_tool("search", {"action": "docs_status"})
+
+        plain = await multi_user_session.call_tool("docs_import_source", args)
+        assert plain.is_error
+        assert plain.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        transport = StreamableHttpTransport(
+            multi_user_server, headers={"Authorization": f"Bearer {_GATE_TOKEN}"}
+        )
+        async with Client(transport) as client:
+            # call_tool_task raises unless the server really ran a task.
+            task = await call_tool_task(
+                client, "docs_import_source", args, raise_on_error=False
+            )
+            tasked = await task.result()
+        assert tasked.is_error, tasked
+        assert tasked.structured_content is not None, tasked
+        assert tasked.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        after = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        assert after.structured_content == before.structured_content
+
+    async def test_multi_user_server_refuses_after_the_config_changes(
+        self, multi_user_server: str, multi_user_session: ClientSession, tmp_path
+    ):
+        """The server keeps its start-up auth mode until it restarts.
+
+        Editing config.toml to ``no-auth`` does not turn off the per-user
+        tokens of a running server, so the import must stay refused too.
+        """
+        from fastmcp import Client
+        from fastmcp.client.transports import StreamableHttpTransport
+        from fastmcp_tasks.client import call_tool_task
+
+        from wet.handlers.docs_handlers import MULTI_USER_IMPORT_DISABLED
+
+        docs = _gate_docs(tmp_path, "PROTOCOL-GATE-FLIP-MARKER-8d21")
+        args = {"source": str(docs), "library": "gate-docs"}
+        before = await multi_user_session.call_tool("search", {"action": "docs_status"})
+
+        config = tmp_path / "local-state" / ".n24q02m" / "wet" / "config.toml"
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                'auth = "multi"', 'auth = "no-auth"'
+            ),
+            encoding="utf-8",
+        )
+        # The settings cache is keyed by mtime: make sure the edit is seen.
+        mtime = config.stat().st_mtime + 5
+        os.utime(config, (mtime, mtime))
+
+        transport = StreamableHttpTransport(
+            multi_user_server, headers={"Authorization": f"Bearer {_GATE_TOKEN}"}
+        )
+        async with Client(transport) as client:
+            task = await call_tool_task(
+                client, "docs_import_source", args, raise_on_error=False
+            )
+            tasked = await task.result()
+        assert tasked.is_error, tasked
+        assert tasked.structured_content is not None, tasked
+        assert tasked.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        plain = await multi_user_session.call_tool("docs_import_source", args)
+        assert plain.is_error
+        assert plain.structured_content["error"] == MULTI_USER_IMPORT_DISABLED
+
+        after = await multi_user_session.call_tool("search", {"action": "docs_status"})
+        assert after.structured_content == before.structured_content
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,10 @@ its control plane plus one thin consumer:
   config management for ``~/.wet/config.toml``;
 - ``wet docs list|reindex|import|reembed`` — host-side docs-store maintenance;
   these run WITHOUT the server (direct SQLite access);
+- ``wet docs import-source`` — index docs from a git repo, a local directory
+  or an OpenAPI spec (in-process, also WITHOUT a running server);
+- ``wet manifest show|verify`` — print the canonical MCP tool manifest or
+  verify it against a Sigstore bundle (offline-safe, WITHOUT a server);
 - ``wet search`` — a CONSUMER: talks to the running server over streamable
   HTTP MCP (initialize → notifications/initialized → tools/call). When the
   server is down it prints the "not running" hint and exits 2 — there is no
@@ -841,6 +845,32 @@ def _cmd_docs_audit(args: argparse.Namespace) -> int:
     return 1 if isinstance(result, dict) and result.get("error") else 0
 
 
+def _cmd_docs_import_source(args: argparse.Namespace) -> int:
+    from wet import server
+    from wet.handlers.docs_handlers import handle_docs_import_source
+    from wet.security import mark_external_payload
+
+    # The operator runs this on the host, so it imports whatever the server's
+    # auth mode; the MCP tool is what refuses users on a multi-user server.
+    result = _run_in_process(
+        lambda: handle_docs_import_source(
+            server._docs_db,
+            args.source,
+            source_type=args.type,
+            library=args.library,
+            version=args.version,
+            include=args.include,
+            exclude=args.exclude,
+            split=args.split,
+            embed=server._import_embed_batch,
+            multi_user=False,
+        )
+    )
+    # Skipped paths and git errors are external text: mark them as the tool does.
+    _emit(mark_external_payload(result))
+    return 1 if isinstance(result, dict) and result.get("error") else 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     from wet.doctor import run_doctor
 
@@ -981,6 +1011,44 @@ def _cmd_search(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # wet warmup (ported unchanged)
 # ---------------------------------------------------------------------------
+
+
+def _manifest_data() -> bytes:
+    import asyncio
+
+    from wet.server import mcp
+    from wet.tool_manifest import build_manifest, manifest_bytes
+
+    return manifest_bytes(asyncio.run(build_manifest(mcp)))
+
+
+def _cmd_manifest_show(args: argparse.Namespace) -> int:
+    data = _manifest_data()
+    if args.output:
+        Path(args.output).write_bytes(data)
+        return 0
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+def _cmd_manifest_verify(args: argparse.Namespace) -> int:
+    from wet.config import settings
+    from wet.tool_manifest import SigstoreVerifier, default_bundle_path, verify_manifest
+
+    trusted_root = args.trusted_root or settings.tool_manifest_trusted_root.strip()
+    check = verify_manifest(
+        _manifest_data(),
+        mode="strict",
+        bundle_path=args.bundle
+        or settings.tool_manifest_bundle.strip()
+        or default_bundle_path(),
+        identity=args.identity or settings.tool_manifest_identity,
+        issuer=args.issuer or settings.tool_manifest_issuer,
+        verifier=SigstoreVerifier(trusted_root=trusted_root or None),
+    )
+    _emit(check.as_dict())
+    return 0 if check.verified else 1
 
 
 def _cmd_warmup(args: argparse.Namespace) -> int:
@@ -1231,6 +1299,44 @@ def build_parser() -> argparse.ArgumentParser:
         "project_path", nargs="?", default=".", help="project root directory"
     )
     p_docs_audit.set_defaults(func=_cmd_docs_audit)
+    p_docs_import_source = docs_sub.add_parser(
+        "import-source",
+        parents=[profile_parent],
+        help="index docs from a git repo, a local directory or an OpenAPI spec",
+    )
+    p_docs_import_source.add_argument(
+        "source",
+        help="git URL or local clone (#ref selects a branch or tag), directory, "
+        "or OpenAPI/Swagger spec file or https URL",
+    )
+    p_docs_import_source.add_argument(
+        "--type",
+        choices=("git", "dir", "openapi"),
+        default=None,
+        help="force the source kind (default: auto-detect)",
+    )
+    p_docs_import_source.add_argument(
+        "--library", default=None, help="library name (default: derived)"
+    )
+    p_docs_import_source.add_argument(
+        "--version", default="latest", help="version label (default: latest)"
+    )
+    p_docs_import_source.add_argument(
+        "--include",
+        action="append",
+        default=None,
+        help="file glob to include, repeatable (default: md, mdx, markdown, rst, txt)",
+    )
+    p_docs_import_source.add_argument(
+        "--exclude", action="append", default=None, help="file glob to skip, repeatable"
+    )
+    p_docs_import_source.add_argument(
+        "--split",
+        choices=("operation", "tag"),
+        default="operation",
+        help="OpenAPI: one document per operation or per tag",
+    )
+    p_docs_import_source.set_defaults(func=_cmd_docs_import_source)
 
     p_search = sub.add_parser(
         "search",
@@ -1354,6 +1460,47 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="emit structured JSON diagnostics"
     )
     p_doctor.set_defaults(func=_cmd_doctor)
+
+    p_manifest = sub.add_parser(
+        "manifest",
+        parents=[profile_parent],
+        help="print or verify the signed MCP tool manifest",
+    )
+    manifest_sub = p_manifest.add_subparsers(dest="manifest_action", required=True)
+    p_manifest_show = manifest_sub.add_parser(
+        "show",
+        parents=[profile_parent],
+        help="print the canonical tool manifest bytes (the artifact to sign)",
+    )
+    p_manifest_show.add_argument(
+        "--output", default=None, help="write the manifest to this file"
+    )
+    p_manifest_show.set_defaults(func=_cmd_manifest_show)
+    p_manifest_verify = manifest_sub.add_parser(
+        "verify",
+        parents=[profile_parent],
+        help="verify the tool manifest against a Sigstore bundle",
+    )
+    p_manifest_verify.add_argument(
+        "--bundle", default=None, help="bundle path (default: TOOL_MANIFEST_BUNDLE)"
+    )
+    p_manifest_verify.add_argument(
+        "--identity",
+        default=None,
+        help="expected signer identity (default: TOOL_MANIFEST_IDENTITY)",
+    )
+    p_manifest_verify.add_argument(
+        "--issuer",
+        default=None,
+        help="expected OIDC issuer (default: TOOL_MANIFEST_ISSUER)",
+    )
+    p_manifest_verify.add_argument(
+        "--trusted-root",
+        default=None,
+        help="cached trusted_root.json for offline use "
+        "(default: TOOL_MANIFEST_TRUSTED_ROOT)",
+    )
+    p_manifest_verify.set_defaults(func=_cmd_manifest_verify)
 
     p_warmup = sub.add_parser(
         "warmup",

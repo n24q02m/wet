@@ -1240,10 +1240,45 @@ class DocsDB:
         ]
         return {"counts": counts, "recent": recent}
 
+    def list_indexed_versions(self, library_id: str) -> list[str]:
+        """Version strings with ``status='indexed'``, most recently indexed first."""
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT version FROM versions
+                   WHERE library_id = ? AND status = 'indexed'
+                   ORDER BY indexed_at DESC""",
+                (library_id,),
+            ).fetchall()
+        return [row["version"] for row in rows]
+
+    def resolve_version(
+        self, library_id: str, spec: str | None, ecosystem: str | None = None
+    ):
+        """Resolve a version range against the indexed versions of a library.
+
+        ``ecosystem`` picks the range grammar (npm, pypi, cargo, go and their
+        aliases). Without it the library's registry decides, and a library
+        with no known registry falls back to inferring it from ``spec``.
+        Returns a :class:`wet.sources.version_ranges.VersionResolution`.
+        """
+        from wet.sources.version_ranges import normalize_ecosystem, resolve_version
+
+        eco = normalize_ecosystem(ecosystem)
+        if eco is None:
+            lib = self.get_library_by_id(library_id)
+            eco = normalize_ecosystem((lib or {}).get("registry"))
+        return resolve_version(spec, self.list_indexed_versions(library_id), eco)
+
     def get_best_version(
         self, library_id: str, target: str | None = None
     ) -> dict | None:
-        """Get best matching version for library."""
+        """Get best matching version for library.
+
+        ``target`` may be an exact version or a range (``^18``, ``>=2,<3``,
+        ``~1.2``). An exact match wins; otherwise the highest indexed version
+        that satisfies the range is returned; otherwise the most recently
+        indexed version.
+        """
         with self._lock:
             if target:
                 # Try exact match first
@@ -1254,6 +1289,17 @@ class DocsDB:
                 ).fetchone()
                 if row:
                     return dict(row)
+
+                resolution = self.resolve_version(library_id, target)
+                if resolution.version is not None:
+                    row = self._conn.execute(
+                        """SELECT * FROM versions
+                           WHERE library_id = ? AND version = ?
+                             AND status = 'indexed'""",
+                        (library_id, resolution.version),
+                    ).fetchone()
+                    if row:
+                        return dict(row)
 
             # Fallback to latest indexed
             row = self._conn.execute(
@@ -1286,6 +1332,39 @@ class DocsDB:
         the live schema (post ``docs_002_libraries`` for Phase 2;
         post ``docs_004_chunk_summaries`` for Phase 3).
         """
+        # The chunk INSERT and the vector INSERT are one transaction under one
+        # lock hold: it commits when both land and rolls back whole when either
+        # fails, so no half-written batch is left open for the next commit on
+        # this shared connection to persist.
+        with self._lock, self._conn:
+            return self._insert_chunks(version_id, library_id, chunks, embeddings)
+
+    def replace_version_chunks(
+        self,
+        version_id: str,
+        library_id: str,
+        chunks: list[dict],
+        embeddings: list[list[float]] | None = None,
+    ) -> int:
+        """Swap every chunk of ``version_id`` for ``chunks`` in one transaction.
+
+        The DELETE of the old chunks (and their vectors) and the INSERT of the
+        new batch commit together under one lock hold. If any statement fails
+        the old chunks stay, and two replaces of the same version run one after
+        the other, so the version never ends up empty or holding both batches.
+        """
+        with self._lock, self._conn:
+            self._delete_version_chunks(version_id)
+            return self._insert_chunks(version_id, library_id, chunks, embeddings)
+
+    def _insert_chunks(
+        self,
+        version_id: str,
+        library_id: str,
+        chunks: list[dict],
+        embeddings: list[list[float]] | None,
+    ) -> int:
+        """INSERT a chunk batch into the caller's open transaction (no commit)."""
         now = _now_ts()
         optional_cols = self._get_optional_doc_chunks_columns()
         chunk_ids, chunk_rows = self._prepare_chunk_rows(
@@ -1310,11 +1389,7 @@ class DocsDB:
             if c not in _DOC_CHUNKS_COLUMNS:
                 raise ValueError(f"Unauthorized doc_chunks column: {c}")
 
-        # The chunk INSERT and the vector INSERT are one transaction under one
-        # lock hold: it commits when both land and rolls back whole when either
-        # fails, so no half-written batch is left open for the next commit on
-        # this shared connection to persist.
-        with self._lock, self._conn:
+        with self._lock:
             # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
             self._conn.executemany(
                 f"INSERT INTO doc_chunks ({', '.join(all_cols)}) "
@@ -1352,8 +1427,8 @@ class DocsDB:
                     )
 
         if vec_rows:
-            # Callers that commit (add_chunks, docs_reembed) already hold the
-            # lock around this call, so the rollback below can only undo their
+            # Callers that commit (add_chunks, replace_version_chunks,
+            # docs_reembed) already hold the lock around this call, so the rollback below can only undo their
             # own open transaction.
             with self._lock:
                 try:
@@ -1431,6 +1506,11 @@ class DocsDB:
         # Both DELETEs are one transaction: if the chunk DELETE fails after the
         # vector DELETE ran, the rollback keeps the vectors as well.
         with self._lock, self._conn:
+            return self._delete_version_chunks(version_id)
+
+    def _delete_version_chunks(self, version_id: str) -> int:
+        """DELETE a version's chunks in the caller's open transaction (no commit)."""
+        with self._lock:
             if self._vec_enabled:
                 # Bulk delete vector entries in a single query instead of N
                 # individual DELETEs (eliminates N+1 pattern).

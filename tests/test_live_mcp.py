@@ -75,7 +75,14 @@ async def run_tests():
             print("--- Meta ---")
             tools_result = await session.list_tools()
             tool_names = sorted(t.name for t in tools_result.tools)
-            expected = ["config", "extract", "help", "media", "search"]
+            expected = [
+                "config",
+                "docs_import_source",
+                "extract",
+                "help",
+                "media",
+                "search",
+            ]
             if tool_names == expected:
                 ok("listTools", f"tools={tool_names}")
             else:
@@ -83,7 +90,7 @@ async def run_tests():
 
             # ===== HELP TOOL (offline) =====
             print("\n--- help ---")
-            for topic in ["search", "extract", "media", "config"]:
+            for topic in ["search", "extract", "media", "config", "docs_import_source"]:
                 try:
                     r = await session.call_tool("help", {"tool_name": topic})
                     t = parse(r)

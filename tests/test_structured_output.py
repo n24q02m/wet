@@ -19,7 +19,7 @@ from structured import payload, text
 
 from wet.security import UNTRUSTED_WARNING, mark_external_payload
 
-DOMAIN_TOOLS = ("search", "extract", "media", "config")
+DOMAIN_TOOLS = ("search", "extract", "media", "config", "docs_import_source")
 
 
 def _srv():

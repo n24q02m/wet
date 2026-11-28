@@ -112,6 +112,7 @@ class TestMeta:
         tool_names = sorted(t.name for t in result.tools)
         expected = [
             "config",
+            "docs_import_source",
             "extract",
             "help",
             "media",
@@ -126,7 +127,9 @@ class TestMeta:
 
 
 class TestHelp:
-    @pytest.mark.parametrize("topic", ["search", "extract", "media", "config"])
+    @pytest.mark.parametrize(
+        "topic", ["search", "extract", "media", "config", "docs_import_source"]
+    )
     async def test_help_topics(self, mcp_session: ClientSession, topic: str):
         r = await mcp_session.call_tool("help", {"tool_name": topic})
         text = parse(r)

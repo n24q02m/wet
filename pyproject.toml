@@ -89,6 +89,10 @@ dependencies = [
     # the vulnerable Client.pull_prompt path is not exercised by wet
     # — pinned as defense-in-depth). First patched in langsmith 0.8.0.
     "langsmith>=0.10.10",
+    # OpenAPI/Swagger YAML specs for docs_import_source.
+    "pyyaml>=6.0",
+    # PEP 440 versions and specifiers for docs version-range resolution.
+    "packaging>=24.0",
 ]
 
 [project.optional-dependencies]
@@ -97,6 +101,9 @@ dependencies = [
 # these extras strategies keep legacy behavior (warn-once). See AGENTS.md.
 identity = ["n24q02m-hull[identity]>=0.13.0b1,<0.14"]
 invisible = ["n24q02m-hull[invisible]>=0.13.0b1,<0.14"]
+# Sigstore bundle verification of the MCP tool manifest (TOOL_MANIFEST_VERIFY).
+# Free and keyless; without it the check reports "sigstore not installed".
+sigstore = ["sigstore>=4.0,<5"]
 
 [dependency-groups]
 dev = [

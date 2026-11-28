@@ -122,6 +122,9 @@ class DocsQueryOptions:
     topic: str | None = None
     limit: int = 10
     query_embedding: list[float] | None = None
+    # Range grammar for ``version`` (npm, pypi, cargo, go). ``None`` uses
+    # the library's registry, then infers it from the spec.
+    ecosystem: str | None = None
 
 
 def query_docs(
@@ -134,9 +137,10 @@ def query_docs(
 
     Steps:
 
-    1. Resolve ``version_id`` via ``DocsDB.get_best_version``. When the
-       caller pinned a specific version that is not indexed, return ``[]``
-       so the caller can trigger Tier 2 ingestion.
+    1. Resolve ``version`` (an exact version or a range such as ``^18``
+       or ``>=2,<3``) to the highest satisfying indexed version via
+       ``DocsDB.resolve_version``. When nothing satisfies it, return
+       ``[]`` so the caller can trigger Tier 2 ingestion.
     2. Look up the human-readable library name (FTS path needs it).
     3. Run hybrid search via ``DocsDB.search`` with ``library_name`` +
        ``version`` filter, asking for ``limit*2`` candidates so the topic
@@ -157,17 +161,19 @@ def query_docs(
         return []
     library_name = lib_row["name"]
 
+    concrete_version: str | None = None
     if opt.version and opt.version != "latest":
-        ver_row = db.get_best_version(library_id, opt.version)
-        if ver_row is None or ver_row.get("version") != opt.version:
-            # Version not indexed (or only the fallback latest exists) —
-            # caller decides whether to trigger ingest.
+        resolution = db.resolve_version(library_id, opt.version, opt.ecosystem)
+        if resolution.version is None:
+            # No indexed version satisfies the pin or range; the caller
+            # decides whether to trigger ingest.
             return []
+        concrete_version = resolution.version
 
     candidates = db.search(
         query=query,
         library_name=library_name,
-        version=opt.version if opt.version and opt.version != "latest" else None,
+        version=concrete_version,
         limit=opt.limit * 2,
         query_embedding=opt.query_embedding,
     )

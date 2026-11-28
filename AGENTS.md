@@ -8,7 +8,7 @@ Xem `AGENTS.md` va `README.md` de hieu architecture va configuration.
 - `src/wet/` -- Package chinh (src layout)
   - `server.py` -- FastMCP server (orchestrator, HTTP + stdio MCP endpoints)
   - `handlers/` -- Business logic handlers (`config_handlers`, `docs_handlers`, `extract_handlers`, `search_handlers`)
-  - `cli.py` -- `wet` control plane: `server start|stop|status`, `doctor`, `config`, `token hash`, `users path`, `docs list|status|audit|reindex|import|reembed`, `search`, `extract`, `warmup`
+  - `cli.py` -- `wet` control plane: `server start|stop|status`, `doctor`, `config`, `token hash`, `users path`, `docs list|status|audit|reindex|import|reembed|import-source`, `manifest show|verify`, `search`, `extract`, `warmup`
   - `doctor.py` -- 12-point health and config diagnostics (`wet doctor`)
   - `errors.py` -- Structured `E1xx`/`E2xx` error codes
   - `runtime.py` -- Bridge to hull-core (settings, auth mode, users store, per-sub namespace)
@@ -48,7 +48,8 @@ mise run dev       # uv run wet server start --foreground
 Script entry points (all `wet.cli:main`): `n24q02m-wet` (canonical, matches the PyPI dist), `wet` (short alias) and `wet-mcp` (legacy alias).
 `wet search` and other server-backed subcommands talk to the running server over
 streamable HTTP; with no server running they exit 2 and print a hint to run
-`wet server start`. `wet docs list|reindex|import|reembed` work without a server.
+`wet server start`. `wet docs list|reindex|import|reembed|import-source` and
+`wet manifest show|verify` work without a server.
 
 ## Cau hinh quan trong
 

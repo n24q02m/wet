@@ -364,6 +364,31 @@ _MANIFESTS: tuple[tuple[str, Any], ...] = (
     ("composer.lock", _detect_composer_lock),
 )
 
+# Package ecosystem of each manifest. It selects the version range grammar
+# (npm, PEP 440, Cargo, Go) when a locked spec is resolved against the
+# indexed versions. "rubygems" and "packagist" have no grammar of their own:
+# normalize_ecosystem() returns None for them, so resolve_version() infers one
+# from the spec and plain versions fall back to the npm grammar. An exact
+# candidate string still wins before any range is parsed.
+_MANIFEST_ECOSYSTEMS: dict[str, str] = {
+    "pyproject.toml": "pypi",
+    "requirements.txt": "pypi",
+    "uv.lock": "pypi",
+    "poetry.lock": "pypi",
+    "pdm.lock": "pypi",
+    "package.json": "npm",
+    "package-lock.json": "npm",
+    "pnpm-lock.yaml": "npm",
+    "yarn.lock": "npm",
+    "bun.lock": "npm",
+    "go.mod": "go",
+    "go.sum": "go",
+    "Cargo.toml": "cargo",
+    "Cargo.lock": "cargo",
+    "Gemfile.lock": "rubygems",
+    "composer.lock": "packagist",
+}
+
 SUPPORTED_LOCKFILES: tuple[str, ...] = (
     "uv.lock",
     "poetry.lock",
@@ -438,7 +463,7 @@ def docs_audit(db: Any, project_path: Path, *, sub: str = "default") -> dict[str
 
 def detect_manifests(project_path: Path) -> list[dict]:
     """Walk known manifests at ``project_path`` (top level only) and return
-    a deduplicated flat list of ``{"id", "version"}`` entries.
+    a deduplicated flat list of ``{"id", "version", "ecosystem"}`` entries.
 
     Multi-language projects (e.g. a Python + JS codebase with both
     pyproject.toml and package.json) keep both lists merged because
@@ -453,7 +478,8 @@ def detect_manifests(project_path: Path) -> list[dict]:
     for manifest_name, parser in _MANIFESTS:
         path = project_path / manifest_name
         if path.exists():
-            out.extend(parser(path))
+            ecosystem = _MANIFEST_ECOSYSTEMS[manifest_name]
+            out.extend({**entry, "ecosystem": ecosystem} for entry in parser(path))
 
     # Dedupe — last writer wins on conflict.
     seen: dict[str, dict] = {}
@@ -471,6 +497,11 @@ def lock_project(db: Any, project_path: Path) -> dict:
     name (case-insensitive); when a match is found the canonical
     ``library_id`` is stored alongside the version pin so ``docs_query``
     can pivot on the lock list deterministically.
+
+    For libraries already in the docs store the spec is also resolved
+    against the indexed versions with the manifest's range grammar:
+    ``resolved_version`` is the highest satisfying version (``None`` when
+    none matches) and ``resolution`` is the outcome reason.
     """
     project_path = project_path.expanduser().resolve()
     detected = detect_manifests(project_path)
@@ -479,14 +510,24 @@ def lock_project(db: Any, project_path: Path) -> dict:
     for entry in detected:
         name = entry["id"]
         version = entry.get("version", "")
+        ecosystem = entry.get("ecosystem")
         lib_row = db.get_library(name)
         lib_id = lib_row["id"] if lib_row else None
+        resolved_version: str | None = None
+        resolution: str | None = None
+        if lib_id:
+            result = db.resolve_version(lib_id, version, ecosystem)
+            resolved_version = result.version
+            resolution = result.reason
         enriched.append(
             {
                 "id": lib_id or name,
                 "name": name,
                 "version": version,
+                "ecosystem": ecosystem,
                 "indexed": lib_row is not None,
+                "resolved_version": resolved_version,
+                "resolution": resolution,
             }
         )
 

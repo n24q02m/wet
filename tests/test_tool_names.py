@@ -10,6 +10,7 @@ pytestmark = pytest.mark.timeout(60)
 
 EXPECTED_NAMES = [
     "config",
+    "docs_import_source",
     "extract",
     "help",
     "media",

@@ -112,7 +112,7 @@ Version-aware library docs query honoring optional topic filter, project lock (C
 **Parameters:**
 - `query` (required): What to search for
 - `library` (required): Library name OR `library_id` from `docs_resolve`
-- `version`: Specific version (default: `latest`)
+- `version`: Specific version or a version range (default: `latest`). Ranges follow the library's registry grammar: npm (`^18`, `~1.2`, `1.x`, `>=1 <2`, `1.0 - 2.0`, `||`), PEP 440 and Poetry for PyPI (`>=2,<3`, `~=2.1`, `^2.1`), Cargo (`1.2`, `>=1, <2`, `1.*`) and Go module queries (`v1.2`, `>=v1.2.0`). The highest indexed version that satisfies the range answers.
 - `topic`: Section/topic filter (e.g. `useState`, `routing`)
 - `project_path`: Absolute path to project root. When set AND no explicit `version` is given, the version pinned by a prior `docs_lock_project` call is used.
 - `limit`: Max chunks (default: 10, also subject to 5000-token cap)
@@ -122,6 +122,8 @@ Version-aware library docs query honoring optional topic filter, project lock (C
 {"action": "docs_query", "library": "react", "version": "18.0.0", "topic": "useState", "query": "how do I share state between components?"}
 {"action": "docs_query", "library": "fastapi", "project_path": "/repo/my-api", "query": "dependency injection"}
 ```
+
+For a version other than `latest` the response adds `resolved_version` (the indexed version that answered) and `version_resolution` (`spec`, `ecosystem`, `version`, `matched`, `reason` and `detail`; `reason` is `exact`, `range`, `any`, `no_match`, `invalid_range` or `no_candidates`). When no indexed version satisfies the range, or the range does not parse, `results` is empty and `message` says which.
 
 When the requested library is not yet indexed, the action returns `status: "indexing_in_progress"` and starts a background Tier 2 ingestion (GitHub README + RTD/Docusaurus/Mintlify detection via the `hull_web` scraper). Retry shortly.
 
@@ -138,7 +140,14 @@ Detect project manifests and all 12 ecosystem lockfiles at `project_path` (`pypr
 {"action": "docs_lock_project", "project_path": "/repo/my-app"}
 ```
 
-**Returns:** Lock summary with `project_path`, `locked_libraries` (each `{id, name, version, indexed}`), `total`, `indexed`.
+**Returns:** Lock summary with `project_path`, `locked_libraries` (each `{id, name, version, ecosystem, indexed, resolved_version, resolution}`), `total`, `indexed`. A manifest pin may be a range (`^18.2.0`, `>=2,<3`); for indexed libraries it is resolved with the manifest's grammar (npm, PyPI, Cargo or Go) and `resolved_version` names the highest indexed version that satisfies it (`null` when none does).
+
+---
+
+### Importing docs (separate tool)
+Docs that are not on a package registry (a git repository, a local directory or an OpenAPI 3.x / Swagger 2.0 spec) are imported with the `docs_import_source` tool, not with a `search` action, because the import writes to the docs store. See `help(tool_name="docs_import_source")`.
+
+**Name clashes:** the docs store is keyed by `library` and `version` only. Importing with the default `version` (`latest`) and a `library` derived from the source replaces the chunks of a library of the same name that the `docs` action crawled, for example importing `https://github.com/facebook/react.git` overwrites the crawled `react@latest`. Pass an explicit `library` or `version` to keep both.
 
 ---
 

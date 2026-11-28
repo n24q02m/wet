@@ -29,6 +29,7 @@ from process_lifeline import stop_supervised, supervised_argv
 # The exact de-hosted tool registry (mirrors tests/test_tool_names.py).
 EXPECTED_WET_TOOLS = [
     "config",
+    "docs_import_source",
     "extract",
     "help",
     "media",
