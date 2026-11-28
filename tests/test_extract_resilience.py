@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -1121,3 +1122,440 @@ async def test_extract_tool_still_caches_definitive_failure(
     assert "error" in first
     assert "transient" not in first
     assert second == first
+
+
+# ---------------------------------------------------------------------------
+# crawl: a root that could not be fetched is an error entry, never an empty
+# success, so the tool cache can tell a transient failure from an answer
+# ---------------------------------------------------------------------------
+
+
+class _FakeCrawler:
+    """Stands in for the shared Crawl4AI browser: one canned result per URL."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.calls: list[str] = []
+
+    async def arun(self, url, config=None):
+        self.calls.append(url)
+        page = self.pages[url]
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+
+def _crawled(status=200, *, success=True, error=None, links=(), final_status=None):
+    """A Crawl4AI-shaped result.
+
+    ``status`` is the first hop's status and ``final_status`` the last
+    redirect hop's, as Crawl4AI reports them. Crawl4AI sets ``success`` for
+    any page that returned HTML, error pages included.
+    """
+    return SimpleNamespace(
+        success=success,
+        status_code=status,
+        redirected_status_code=status if final_status is None else final_status,
+        error_message=error,
+        markdown=f"page body {status}",
+        cleaned_html="<p>page</p>",
+        metadata={"title": "Page"},
+        links={"internal": [{"href": link} for link in links], "external": []},
+    )
+
+
+async def _crawl_tool(browser, url, *, depth=1):
+    """One ``extract(action="crawl")`` tool call, cache lookup included."""
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+        result = await server.extract(action="crawl", urls=[url], depth=depth)
+    return tool_payload(result)["results"]
+
+
+async def _crawl(browser, urls, **kwargs):
+    from wet.sources import crawler
+
+    with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+        return json.loads(await crawler.crawl(urls, **kwargs))
+
+
+_TRANSIENT_ROOTS = {
+    "blocked-503": _crawled(
+        503, success=False, error="Blocked by anti-bot protection: HTTP 503"
+    ),
+    "rate-limited": _crawled(
+        429, success=False, error="Blocked by anti-bot protection: HTTP 429"
+    ),
+    "bad-gateway-page": _crawled(502),
+    "origin-down-page": _crawled(522),
+    "redirect-to-unavailable": _crawled(301, final_status=503),
+    "navigation-failed": _crawled(
+        None,
+        success=False,
+        error="Failed on navigating ACS-GOTO: net::ERR_CONNECTION_RESET",
+    ),
+    "browser-error": RuntimeError("Browser has been closed"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_TRANSIENT_ROOTS))
+async def test_crawl_tool_does_not_cache_transient_root_failure(
+    allow_hosts, tool_cache, case
+):
+    root = f"https://crawl.example/{case}"
+    browser = _FakeCrawler({root: _TRANSIENT_ROOTS[case]})
+    first = await _crawl_tool(browser, root)
+    second = await _crawl_tool(browser, root)
+
+    assert browser.calls == [root, root]  # the repeat crawled the root again
+    [entry] = first
+    assert entry["url"] == root
+    assert entry["error"]
+    assert entry["transient"] is True
+    assert "content" not in entry
+    assert "retry_after" not in entry
+    assert second == first
+
+
+_DEFINITIVE_ROOTS = {
+    "not-found-page": (_crawled(404), "HTTP 404"),
+    "server-error-page": (_crawled(500), "HTTP 500"),
+    "robots-denied": (
+        _crawled(403, success=False, error="Access denied by robots.txt"),
+        "Access denied by robots.txt",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_DEFINITIVE_ROOTS))
+async def test_crawl_tool_caches_definitive_root_failure(allow_hosts, tool_cache, case):
+    page, error = _DEFINITIVE_ROOTS[case]
+    root = f"https://crawl.example/{case}"
+    browser = _FakeCrawler({root: page})
+    first = await _crawl_tool(browser, root)
+    second = await _crawl_tool(browser, root)
+
+    assert browser.calls == [root]  # the repeat was served from the cache
+    assert first == [{"url": root, "error": error}]
+    assert second == first
+
+
+async def test_crawl_tool_caches_unsafe_root_as_definitive_error(
+    tool_cache, monkeypatch
+):
+    monkeypatch.setattr("wet.sources.crawler.is_safe_url", lambda url: False)
+    root = "https://internal.example/admin"
+    browser = _FakeCrawler({})
+    first = await _crawl_tool(browser, root)
+    second = await _crawl_tool(browser, root)
+
+    assert browser.calls == []
+    assert first == [{"url": root, "error": "Security Alert: Unsafe URL blocked"}]
+    assert second == first
+
+
+async def test_crawl_tool_caches_root_whose_links_all_failed(allow_hosts, tool_cache):
+    root = "https://crawl.example/docs"
+    child = "https://crawl.example/docs/gone"
+    browser = _FakeCrawler({root: _crawled(200, links=[child]), child: _crawled(404)})
+    first = await _crawl_tool(browser, root)
+    second = await _crawl_tool(browser, root)
+
+    assert browser.calls == [root, child]  # the repeat was served from the cache
+    [page] = first
+    assert page["url"] == root
+    assert page["content"] == "page body 200"
+    assert "error" not in page
+    assert second == first
+
+
+async def test_crawl_failed_root_does_not_use_the_page_budget(allow_hosts):
+    down, up = "https://down.example/", "https://up.example/"
+    browser = _FakeCrawler(
+        {
+            down: _crawled(None, success=False, error="Timeout 60000ms exceeded"),
+            up: _crawled(200),
+        }
+    )
+    out = await _crawl(browser, [down, up], depth=0, max_pages=1)
+
+    assert [entry["url"] for entry in out] == [down, up]
+    assert out[0] == {
+        "url": down,
+        "error": "Timeout 60000ms exceeded",
+        "transient": True,
+    }
+    assert out[1]["content"] == "page body 200"
+
+
+async def test_crawl_root_reached_first_as_a_link_still_reports_its_failure(
+    allow_hosts,
+):
+    first_root, second_root = "https://site.example/a", "https://site.example/b"
+    browser = _FakeCrawler(
+        {
+            first_root: _crawled(200, links=[second_root]),
+            second_root: _crawled(503, success=False, error="Blocked: HTTP 503"),
+        }
+    )
+    out = await _crawl(browser, [first_root, second_root], depth=1)
+
+    assert browser.calls == [first_root, second_root]
+    assert [entry["url"] for entry in out] == [first_root, second_root]
+    assert out[1]["transient"] is True
+
+
+# ---------------------------------------------------------------------------
+# extract: the tls_spoof and local browser legs report how they failed
+# ---------------------------------------------------------------------------
+
+
+class _FakeCurlSession:
+    """Stands in for ``curl_cffi.requests.AsyncSession``: one canned step."""
+
+    def __init__(self, step, calls):
+        self.step = step
+        self.calls = calls
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return None
+
+    async def get(self, url, **kwargs):
+        self.calls.append(url)
+        if isinstance(self.step, Exception):
+            raise self.step
+        return SimpleNamespace(
+            status_code=self.step, headers={}, text="tls body", url=url
+        )
+
+
+class _FakeBrowserCrawler:
+    """Stands in for ``crawl4ai.AsyncWebCrawler`` inside the headless leg."""
+
+    def __init__(self, status, calls):
+        self.status = status
+        self.calls = calls
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return None
+
+    async def arun(self, url, config=None):
+        self.calls.append(url)
+        return SimpleNamespace(markdown="", html="", status_code=self.status)
+
+
+@pytest.fixture
+def chain_agent(monkeypatch, fast_retry, allow_hosts):
+    """Build the real wet strategy chain with every leg's transport faked.
+
+    ``basic`` is a ``_sequence`` step for the httpx leg, ``tls`` a status or
+    a curl_cffi exception for the tls_spoof leg and ``headless`` the status
+    Crawl4AI reports to the native headless leg.
+    """
+    from wet.sources import crawler
+
+    monkeypatch.delenv("BROWSER_BACKENDS", raising=False)
+    monkeypatch.setattr(crawler, "_resolve_identity", lambda: None)
+    monkeypatch.setattr(settings, "browser_backends", "native")
+    monkeypatch.setattr(settings, "capsolver_api_key", "")
+    monkeypatch.setattr(settings, "disable_local_browser", False)
+    for leg in ("tls_spoof", "headless"):
+        monkeypatch.setattr(
+            f"hull_web.scraper.strategies.{leg}.is_safe_url", lambda url: True
+        )
+
+    def build(basic, tls, headless):
+        handler, basic_calls = _sequence(basic)
+        calls = {"basic_http": basic_calls, "tls_spoof": [], "headless": []}
+        monkeypatch.setattr(crawler, "_safe_httpx_client", lambda **_: _client(handler))
+        monkeypatch.setattr(
+            "curl_cffi.requests.AsyncSession",
+            lambda **_: _FakeCurlSession(tls, calls["tls_spoof"]),
+        )
+        monkeypatch.setattr(
+            "crawl4ai.AsyncWebCrawler",
+            lambda **_: _FakeBrowserCrawler(headless, calls["headless"]),
+        )
+        return crawler._build_scraping_agent(stealth=False), calls
+
+    return build
+
+
+def _curl_error(name, message):
+    from curl_cffi.requests import exceptions
+
+    return getattr(exceptions, name)(message)
+
+
+@pytest.mark.parametrize(
+    "basic,tls,headless,transient",
+    [
+        pytest.param(403, 503, None, True, id="tls-503"),
+        pytest.param(403, 429, None, True, id="tls-429"),
+        pytest.param(403, 522, None, True, id="tls-origin-down"),
+        pytest.param(403, "Timeout", None, True, id="tls-timeout"),
+        pytest.param(403, "ConnectionError", None, True, id="tls-connection-error"),
+        pytest.param(403, "DNSError", None, True, id="tls-dns-error"),
+        pytest.param(403, 403, 503, True, id="headless-503"),
+        pytest.param(403, 403, 429, True, id="headless-429"),
+        pytest.param(503, 503, 301, True, id="headless-redirect-says-nothing"),
+        pytest.param(503, 404, None, False, id="tls-404-after-basic-503"),
+        pytest.param(503, 503, 404, False, id="headless-404-after-503s"),
+        pytest.param(403, "SSLError", None, False, id="tls-ssl-error-says-nothing"),
+        pytest.param(503, "SSLError", None, True, id="basic-503-kept-past-ssl-error"),
+    ],
+)
+async def test_extract_tool_classifies_failures_of_every_local_leg(
+    chain_agent, tool_cache, basic, tls, headless, transient
+):
+    if isinstance(tls, str):
+        tls = _curl_error(tls, f"curl: {tls}")
+    agent, calls = chain_agent(basic, tls, headless)
+    url = "https://chain.example/page"
+    first = await _extract_tool(agent, url)
+    second = await _extract_tool(agent, url)
+
+    assert "error" in first
+    assert bool(first.get("transient")) is transient
+    assert "retry_after" not in first
+    # A transient failure is fetched again; a definitive one is cached.
+    assert len(calls["tls_spoof"]) == (2 if transient else 1)
+    assert len(calls["headless"]) == (2 if transient else 1)
+    if not transient:
+        assert second == first
+
+
+async def test_tls_spoof_report_keeps_the_retry_after_hint_of_basic_http(
+    chain_agent, breaker_clock
+):
+    agent, _ = chain_agent((429, {"Retry-After": "120"}), 429, None)
+    url = "https://busy.example/page"
+    for _ in range(2):  # threshold 2 opens the circuit
+        [result] = await _extract(agent, [url])
+        assert result["transient"] is True
+    [blocked] = await _extract(agent, [url])
+
+    assert blocked["retry_after"] == 120
+
+
+def test_scraping_agent_wraps_only_the_legs_that_expose_a_failure_cause(
+    monkeypatch,
+):
+    from wet.sources import crawler
+    from wet.sources.resilience import OutcomeReportingStrategy
+
+    legs = {
+        name: SimpleNamespace(name=name)
+        for name in ("headless", "browserless", "invisible")
+    }
+    monkeypatch.setattr(crawler, "_resolve_identity", lambda: None)
+    monkeypatch.setattr(
+        crawler,
+        "_build_headless_strategies",
+        lambda stealth, identity=None: dict(legs),
+    )
+    monkeypatch.setattr(settings, "capsolver_api_key", "CAP-placeholder")
+    agent = crawler._build_scraping_agent(stealth=True)
+
+    assert list(agent.strategies) == [
+        "basic_http",
+        "tls_spoof",
+        "headless",
+        "browserless",
+        "invisible",
+        "captcha",
+    ]
+    wrapped = {
+        name
+        for name, strategy in agent.strategies.items()
+        if isinstance(strategy, OutcomeReportingStrategy)
+    }
+    assert wrapped == {"tls_spoof", "headless", "invisible"}
+    assert agent.strategies["headless"].wrapped is legs["headless"]
+    assert agent.strategies["invisible"].wrapped is legs["invisible"]
+    # A fixed status 200 would overwrite a real signal, so these stay as is.
+    assert agent.strategies["browserless"] is legs["browserless"]
+    assert isinstance(agent.strategies["basic_http"], BasicHTTPStrategy)
+
+
+async def test_outcome_reporting_strategy_passes_results_and_attributes_through():
+    from wet.sources.resilience import OutcomeReportingStrategy
+
+    result = SimpleNamespace(status_code=200, content="ok")
+    inner = SimpleNamespace(name="leg", fetch=AsyncMock(return_value=result))
+    strategy = OutcomeReportingStrategy(inner)
+
+    assert strategy.name == "leg"
+    with observe_fetches() as outcome:
+        assert await strategy.fetch("https://a.example/", {"x": "y"}) is result
+    inner.fetch.assert_awaited_with("https://a.example/", {"x": "y"})
+    assert outcome.transient is False
+    # Outside an observed operation nothing is reported and nothing breaks.
+    assert await strategy.fetch("https://a.example/") is result
+
+
+@pytest.mark.parametrize("status", [None, 0, 302, "200"])
+async def test_outcome_reporting_strategy_ignores_a_status_that_is_not_final(
+    status,
+):
+    from wet.sources.resilience import OutcomeReportingStrategy
+
+    result = SimpleNamespace(status_code=status, content="")
+    strategy = OutcomeReportingStrategy(
+        SimpleNamespace(name="leg", fetch=AsyncMock(return_value=result))
+    )
+    with observe_fetches() as outcome:
+        await strategy.fetch("https://a.example/")
+    assert outcome.transient is None
+
+
+async def test_outcome_reporting_strategy_reraises_errors_it_cannot_classify():
+    from wet.sources.resilience import (
+        OutcomeReportingStrategy,
+        is_transient_curl_error,
+    )
+
+    inner = SimpleNamespace(
+        name="leg", fetch=AsyncMock(side_effect=ValueError("SSRF blocked"))
+    )
+    plain = OutcomeReportingStrategy(inner)
+    classified = OutcomeReportingStrategy(
+        inner, is_transient_error=is_transient_curl_error
+    )
+    for strategy in (plain, classified):
+        with observe_fetches() as outcome, pytest.raises(ValueError):
+            await strategy.fetch("https://a.example/")
+        assert outcome.transient is None
+
+
+@pytest.mark.parametrize(
+    "name,transient",
+    [
+        ("Timeout", True),
+        ("ReadTimeout", True),
+        ("ConnectTimeout", True),
+        ("ConnectionError", True),
+        ("DNSError", True),
+        ("IncompleteRead", True),
+        ("SSLError", False),
+        ("CertificateVerifyError", False),
+        ("ProxyError", False),
+        ("ImpersonateError", False),
+        ("RequestException", False),
+    ],
+)
+def test_is_transient_curl_error_mirrors_the_httpx_classification(name, transient):
+    from wet.sources.resilience import is_transient_curl_error
+
+    assert is_transient_curl_error(_curl_error(name, "boom")) is transient
+    assert is_transient_curl_error(httpx.ConnectError("boom")) is False

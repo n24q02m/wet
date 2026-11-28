@@ -182,12 +182,14 @@ async def test_crawl_success():
 
 
 @pytest.mark.asyncio
-async def test_crawl_robots_blocked_result_is_excluded(monkeypatch):
+async def test_crawl_robots_blocked_root_is_a_definitive_error(monkeypatch):
     mock_crawler = MockAsyncWebCrawler()
-    mock_crawler.arun.return_value = MockCrawlerResult(
+    blocked = MockCrawlerResult(
         success=False,
         error_message="robots.txt disallows the URL",
     )
+    blocked.status_code = 403  # what Crawl4AI reports for a robots.txt denial
+    mock_crawler.arun.return_value = blocked
     monkeypatch.setattr(crawler.settings, "respect_robots_txt", True)
 
     with (
@@ -199,7 +201,9 @@ async def test_crawl_robots_blocked_result_is_excluded(monkeypatch):
     ):
         result_json = await crawler.crawl(["https://safe.com"], depth=0)
 
-    assert json.loads(result_json) == []
+    assert json.loads(result_json) == [
+        {"url": "https://safe.com", "error": "robots.txt disallows the URL"}
+    ]
     assert mock_crawler.arun.await_args is not None
     assert mock_crawler.arun.await_args.kwargs["config"].check_robots_txt is True
 
@@ -210,7 +214,9 @@ async def test_crawl_unsafe_url():
         with patch("wet.sources.crawler._get_crawler", new_callable=AsyncMock):
             result_json = await crawler.crawl(["http://unsafe.com"])
         data = json.loads(result_json)
-        assert len(data) == 0
+        assert data == [
+            {"url": "http://unsafe.com", "error": "Security Alert: Unsafe URL blocked"}
+        ]
 
 
 @pytest.mark.asyncio
@@ -225,7 +231,10 @@ async def test_crawl_exception():
     ):
         result_json = await crawler.crawl(["https://safe.com"])
         data = json.loads(result_json)
-        assert len(data) == 0  # Exception is caught, page isn't added
+        # The exception is caught and the root is reported as a transient error
+        assert data == [
+            {"url": "https://safe.com", "error": "Unexpected error", "transient": True}
+        ]
 
 
 @pytest.mark.asyncio

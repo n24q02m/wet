@@ -76,6 +76,16 @@ with `"transient": true`:
 {"url": "https://flaky.example/page", "error": "All strategies failed for https://flaky.example/page: ...", "transient": true}
 ```
 
+The later legs of the chain are not retried, but they classify their failures
+the same way: `tls_spoof` from its final HTTP status and from timeouts and
+connection errors, and the local browser legs (`headless`, `invisible`) from
+the HTTP status of the page they loaded. When several legs fail, the last one
+that reported a status or error decides, so a host that answers HTTP 503 to
+plain HTTP and HTTP 404 to the browser gets a definitive answer. TLS errors,
+browser navigation errors without a status, and the `browserless` and
+`captcha` legs (which do not expose the target's status) report nothing; when
+no leg reported, the error carries no `transient` field.
+
 Neither answer is cached: calling again fetches the URL again, or fails fast
 while the host's circuit is open. A response that contains any such entry is
 not cached at all, so its successful URLs are fetched again too.
@@ -102,6 +112,25 @@ Deep crawl starting from root URLs.
 ```json
 {"action": "crawl", "urls": ["https://docs.example.com"], "depth": 3}
 ```
+
+**Failures:** the result has one entry per page that loaded. A page whose HTTP
+status is 400 or above counts as failed even when it returned HTML. A root URL
+that could not be loaded gets an error entry instead of vanishing from the
+result:
+
+```json
+{"url": "https://docs.example.com", "error": "HTTP 503", "transient": true}
+```
+
+`"transient": true` marks a failure worth retrying: no HTTP answer at all (a
+timeout or navigation error) or HTTP 429/502/503/504 or 520-524. A crawl that
+contains such an entry is not cached, so calling again crawls again. Other
+failures (HTTP 404 or 500, a `robots.txt` denial, an unsafe URL) carry no
+`transient` field and are cached like any crawl result. Linked pages that fail
+are left out: a root that loaded but whose links all failed returns just the
+root page, and that result is cached. `max_pages` counts loaded pages only.
+Crawl does not use the extract retry or circuit breaker, so its entries never
+carry `retry_after`.
 
 ---
 
