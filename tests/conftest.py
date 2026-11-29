@@ -74,6 +74,20 @@ def _stub_lifespan_heavy_init():
 
 
 @pytest.fixture(autouse=True)
+def _served_as_single_user(monkeypatch):
+    """Tools run as on a server started with ``auth = "no-auth"``.
+
+    A process that has not started serving counts as multi-user, and the
+    in-process tests never start one. Tests of the multi-user behaviour set
+    ``_served_auth_mode`` themselves; the setattr also undoes the mode a
+    started server records, so one test's server never decides for the next.
+    """
+    import wet.server as srv
+
+    monkeypatch.setattr(srv, "_served_auth_mode", "no-auth")
+
+
+@pytest.fixture(autouse=True)
 def _disable_uvx_tool_venv_detection(monkeypatch):
     """Default ``is_uvx_tool_venv`` to ``False`` for all tests.
 
