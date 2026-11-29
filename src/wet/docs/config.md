@@ -13,6 +13,9 @@ Show current server configuration and status.
 ```
 
 Returns: auth mode (from `[server]` in `~/.wet/config.toml`) plus the caller's namespace in multi mode, database stats, embedding status (`backend`, resolved `model`, stored `dims`, `available`, and `unavailable_reason` when disabled), reranker status (`backend`, resolved `model`, `available`), cache status, runtime settings (`log_level`, `tool_timeout`), and search metrics (per-provider latency EMA and query counts).
+With `auth = "multi"` the search counts are left out (`search_metrics` and the
+`query_count` of each provider under `search_providers`): they add up the
+searches of every user of the server.
 
 ### set
 
@@ -30,6 +33,11 @@ Valid keys:
 | `tool_timeout` | Integer (seconds) | Max time per tool call |
 | `wet_cache` | `true`, `false` | Enable/disable web cache |
 | `wet_search_budget` | Integer | Per-provider web-search query budget per process; a provider at the cap is skipped by the chain (`0` = unlimited) |
+
+With `auth = "multi"` the server refuses `set`: these settings apply to every
+user of the server, so only the operator changes them, through `LOG_LEVEL`,
+`TOOL_TIMEOUT`, `WET_CACHE` and `WET_SEARCH_BUDGET` in the server's
+environment, then a restart.
 
 Settings that are per-task model/provider cells (`[models.*]`), auth mode
 (`[server] auth`), and storage paths are host-owned: edit
