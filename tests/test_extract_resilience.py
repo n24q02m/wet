@@ -1497,17 +1497,14 @@ async def test_crawl_tool_ignores_a_row_cached_under_the_sorted_url_key(
 
     a, b = "https://site.example/a", "https://site.example/b"
     browser = _FakeCrawler({a: _crawled(200, links=[b]), b: _crawled(200, links=[a])})
-    # An earlier release cached crawl(urls=[b, a]) under sorted urls [a, b].
+    # An earlier release cached crawl(urls=[b, a]) under sorted urls [a, b],
+    # with no format or stealth in the key. This test is a guard: the crawl key
+    # now also carries format and stealth, which already keeps it from matching
+    # such a row; url_order keeps crawl consistent with extract and map.
     _store_row_keyed_on_sorted_urls(
         tool_cache,
         "crawl",
-        {
-            "urls": [a, b],
-            "depth": 1,
-            "max_pages": 20,
-            "format": "markdown",
-            "stealth": False,
-        },
+        {"urls": [a, b], "depth": 1, "max_pages": 20},
         [
             {"url": b, "depth": 0, "content": "stale"},
             {"url": a, "depth": 1, "content": "stale"},
