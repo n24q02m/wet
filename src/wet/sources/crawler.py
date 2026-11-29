@@ -8,8 +8,8 @@ web-core primitives so escalation, robots.txt + selector-inference are
 shared with sibling consumers.
 
 The ``crawl``, ``sitemap``, ``list_media`` paths still rely on the legacy
-Crawl4AI singleton browser pool for now (Phase 1 keeps wet-local media;
-crawl + sitemap migration is out of scope for v1.x.y per spec §5.7
+Crawl4AI browser pool, one browser per namespace, for now (Phase 1 keeps
+wet-local media; crawl + sitemap migration is out of scope for v1.x.y per spec §5.7
 contribute-back roadmap). Crawl4AI is reached via ``hull_web``'s
 transitive dependency, so we no longer require a direct
 ``crawl4ai`` entry in ``pyproject.toml``.
@@ -22,6 +22,7 @@ import os
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -37,6 +38,7 @@ from hull_web.scraper.strategies import (
 from loguru import logger
 
 from wet.config import settings
+from wet.runtime import DEFAULT_NAMESPACE, current_sub, sub_root
 from wet.security import is_safe_url
 from wet.security import safe_httpx_client as _safe_httpx_client
 from wet.sources._smart_chunks import smart_chunks
@@ -78,7 +80,7 @@ _LOCAL_CONVERT_EXTENSIONS = _DOCUMENT_EXTENSIONS | {
 }
 
 # ---------------------------------------------------------------------------
-# Browser pool (singleton)
+# Browser pool (one browser per namespace)
 # ---------------------------------------------------------------------------
 
 # Per-process browser data directory to prevent Playwright lock deadlock
@@ -86,21 +88,80 @@ _LOCAL_CONVERT_EXTENSIONS = _DOCUMENT_EXTENSIONS | {
 _BROWSER_DATA_DIR = str(Path(tempfile.gettempdir()) / f"wet-browser-{os.getpid()}")
 
 # Maximum number of concurrent browser operations.  Each operation uses a
-# tab/page inside the shared browser, so we can safely allow several in
+# tab/page inside its namespace's browser, so we can safely allow several in
 # parallel without starting extra browser processes.
 _MAX_CONCURRENT_OPS = 6
 
-# Guards all access to the shared crawler instance.
-_pool_lock = asyncio.Lock()
-_crawler_instance: AsyncWebCrawler | None = None
-_crawler_stealth: bool = False  # stealth mode of the current instance
+# Live browsers at once, one per namespace. A Chromium process takes roughly
+# 150-300 MB, so four fit a small host. The no-auth and token modes use a
+# single namespace and never reach the limit. A new user at the limit closes
+# the least recently used idle browser, or waits while every browser is in use.
+_MAX_USER_BROWSERS = 4
+
+# Bound on that wait when TOOL_TIMEOUT is 0 (no tool timeout), in seconds.
+_BROWSER_WAIT_WITHOUT_TOOL_TIMEOUT = 60.0
+
+
+class BrowsersBusyError(RuntimeError):
+    """Every browser stayed in use for as long as a new user may wait."""
+
+
+def _browser_wait_seconds() -> float:
+    """How long a new user waits for a browser while all of them are in use.
+
+    Half the tool timeout: a browser that frees up in time still leaves half
+    the budget for the page loads, and the caller gets a clear error before
+    the tool timeout ends the call. Without a tool timeout the wait is still
+    bounded, by ``_BROWSER_WAIT_WITHOUT_TOOL_TIMEOUT``.
+    """
+    if settings.tool_timeout > 0:
+        return settings.tool_timeout / 2
+    return _BROWSER_WAIT_WITHOUT_TOOL_TIMEOUT
+
+
+@dataclass
+class _LiveBrowser:
+    """A started browser, its profile dir and its open leases."""
+
+    crawler: AsyncWebCrawler
+    stealth: bool
+    data_dir: str
+    leases: int = 0
+
+
+# Live browsers by namespace, least recently used first. Guarded by the pool
+# condition, created lazily like the semaphore below.
+_browsers: collections.OrderedDict[str, _LiveBrowser] = collections.OrderedDict()
+_pool_cond: asyncio.Condition | None = None
 
 # Semaphore to limit concurrent browser operations across all callers.
 _browser_semaphore: asyncio.Semaphore | None = None
 
 
-def _browser_config(stealth: bool = False) -> BrowserConfig:
-    """Create BrowserConfig with per-process isolated data directory."""
+def _get_pool_cond() -> asyncio.Condition:
+    """Return the condition guarding ``_browsers``, creating it lazily."""
+    global _pool_cond
+    if _pool_cond is None:
+        _pool_cond = asyncio.Condition()
+    return _pool_cond
+
+
+def _browser_data_dir(namespace: str) -> str:
+    """The Crawl4AI profile dir of ``namespace``.
+
+    The ``default`` namespace of the single-user modes keeps the per-process
+    temp dir; each user of a multi-user server gets a per-process dir under
+    their own ``sub_root``.
+    """
+    if namespace == DEFAULT_NAMESPACE:
+        return _BROWSER_DATA_DIR
+    return str(sub_root(namespace) / f"browser-{os.getpid()}")
+
+
+def _browser_config(
+    stealth: bool = False, user_data_dir: str | None = None
+) -> BrowserConfig:
+    """Create BrowserConfig with an isolated data directory (per process by default)."""
     extra_args: list[str] = []
 
     # Docker/CI/Cloudflare-Containers environments need --no-sandbox (Chromium
@@ -121,7 +182,7 @@ def _browser_config(stealth: bool = False) -> BrowserConfig:
         headless=True,
         enable_stealth=stealth,
         verbose=False,
-        user_data_dir=_BROWSER_DATA_DIR,
+        user_data_dir=user_data_dir or _BROWSER_DATA_DIR,
         extra_args=extra_args,
     )
 
@@ -146,12 +207,12 @@ def _crawler_run_config() -> CrawlerRunConfig:
     )
 
 
-def _cleanup_browser_data_dir() -> None:
+def _cleanup_browser_data_dir(path: str | None = None) -> None:
     """Remove browser data directory to clear stale locks and state."""
     import shutil
 
     try:
-        data_dir = Path(_BROWSER_DATA_DIR)
+        data_dir = Path(path or _BROWSER_DATA_DIR)
         if data_dir.exists():
             shutil.rmtree(data_dir, ignore_errors=True)
             logger.debug(f"Cleaned browser data dir: {data_dir}")
@@ -159,51 +220,100 @@ def _cleanup_browser_data_dir() -> None:
         logger.debug(f"Error cleaning browser data dir: {exc}")
 
 
-async def _get_crawler(stealth: bool = False) -> AsyncWebCrawler:
-    """Return a shared AsyncWebCrawler, creating one if necessary.
+async def _close_browser(namespace: str, *, keep_profile: bool = False) -> None:
+    """Close the browser of ``namespace``; the caller holds the pool condition.
 
-    If the requested *stealth* mode differs from the current instance the
+    A user's profile dir is removed with the browser unless *keep_profile*;
+    the per-process dir of the single-user modes always stays.
+    """
+    live = _browsers.pop(namespace)
+    # A slot is free now: wake callers waiting for one.
+    _get_pool_cond().notify_all()
+    try:
+        await live.crawler.__aexit__(None, None, None)
+    except Exception as exc:
+        logger.debug(f"Error closing old crawler: {exc}")
+    if not keep_profile and live.data_dir != _BROWSER_DATA_DIR:
+        _cleanup_browser_data_dir(live.data_dir)
+
+
+async def _get_crawler(stealth: bool = False) -> AsyncWebCrawler:
+    """Lease the caller's AsyncWebCrawler, creating one if necessary.
+
+    Each namespace has its own browser and profile dir (see
+    ``_browser_data_dir``). End the lease with :func:`_release_crawler`.
+
+    If the requested *stealth* mode differs from the namespace's browser the
     old browser is shut down and a new one is started.  This should rarely
     happen in practice since most calls use the same stealth setting.
+
+    A namespace without a browser while ``_MAX_USER_BROWSERS`` are live
+    first closes the least recently used idle one, or waits until one is idle;
+    :class:`BrowsersBusyError` ends a wait longer than
+    :func:`_browser_wait_seconds`.
 
     On failure (e.g. Playwright connection corrupted after browser recycle),
     retries once with a fresh browser data directory.
     """
-    global _crawler_instance, _crawler_stealth
+    namespace = current_sub()
+    cond = _get_pool_cond()
+    loop = asyncio.get_running_loop()
+    deadline: float | None = None
 
-    async with _pool_lock:
-        # Reuse existing instance if stealth matches
-        if _crawler_instance is not None and _crawler_stealth == stealth:
-            return _crawler_instance
+    async with cond:
+        while True:
+            live = _browsers.get(namespace)
+            # Reuse the namespace's browser if stealth matches
+            if live is not None and live.stealth == stealth:
+                live.leases += 1
+                _browsers.move_to_end(namespace)
+                return live.crawler
 
-        # Tear down existing instance with different stealth mode
-        if _crawler_instance is not None:
-            logger.debug(f"Recycling browser (stealth {_crawler_stealth} -> {stealth})")
-            try:
-                await _crawler_instance.__aexit__(None, None, None)
-            except Exception as exc:
-                logger.debug(f"Error closing old crawler: {exc}")
-            _crawler_instance = None
+            # Tear down the namespace's browser with a different stealth mode
+            if live is not None:
+                logger.debug(f"Recycling browser (stealth {live.stealth} -> {stealth})")
+                await _close_browser(namespace, keep_profile=True)
+                break
+
+            if len(_browsers) < _MAX_USER_BROWSERS:
+                break
+            idle = next(
+                (ns for ns, other in _browsers.items() if not other.leases), None
+            )
+            if idle is None:
+                if deadline is None:
+                    deadline = loop.time() + _browser_wait_seconds()
+                try:
+                    await asyncio.wait_for(cond.wait(), deadline - loop.time())
+                except TimeoutError:
+                    raise BrowsersBusyError(
+                        f"all {_MAX_USER_BROWSERS} browsers of this server are "
+                        f"in use, and none was free within "
+                        f"{_browser_wait_seconds():g}s. Try again in a moment."
+                    ) from None
+            else:
+                logger.info("Closing the least recently used idle browser")
+                await _close_browser(idle)
 
         # Start a fresh browser (retry once on failure)
+        data_dir = _browser_data_dir(namespace)
         for attempt in range(2):
             logger.info(f"Starting shared browser (stealth={stealth})...")
             crawler = AsyncWebCrawler(
                 verbose=False,
-                config=_browser_config(stealth),
+                config=_browser_config(stealth, data_dir),
             )
             try:
                 await crawler.__aenter__()
-                _crawler_instance = crawler
-                _crawler_stealth = stealth
+                _browsers[namespace] = _LiveBrowser(crawler, stealth, data_dir, 1)
                 logger.info("Shared browser started")
-                return _crawler_instance
+                return crawler
             except Exception:
                 if attempt == 0:
                     logger.warning(
                         "Browser start failed, retrying with fresh data dir..."
                     )
-                    _cleanup_browser_data_dir()
+                    _cleanup_browser_data_dir(data_dir)
                 else:
                     logger.error("Failed to start shared browser after retry")
                     raise
@@ -211,28 +321,48 @@ async def _get_crawler(stealth: bool = False) -> AsyncWebCrawler:
         raise RuntimeError("Failed to start shared browser")
 
 
+async def _release_crawler(crawler: AsyncWebCrawler) -> None:
+    """End a lease taken with :func:`_get_crawler`.
+
+    A browser that was closed meanwhile (a stealth recycle) has no lease left.
+    """
+    cond = _get_pool_cond()
+    async with cond:
+        for live in _browsers.values():
+            if live.crawler is crawler:
+                live.leases -= 1
+                cond.notify_all()
+                return
+
+
 async def shutdown_crawler() -> None:
-    """Shut down the shared browser (called during server shutdown)."""
-    global _crawler_instance, _browser_semaphore, _scraping_agent
+    """Shut down every browser (called during server shutdown)."""
+    global _browser_semaphore
 
-    async with _pool_lock:
-        if _crawler_instance is not None:
-            logger.info("Shutting down shared browser...")
-            try:
-                await _crawler_instance.__aexit__(None, None, None)
-            except Exception as exc:
-                logger.debug(f"Error during browser shutdown: {exc}")
-            _crawler_instance = None
-            logger.info("Shared browser shut down")
+    async with _get_pool_cond():
+        if _browsers:
+            logger.info("Shutting down shared browsers...")
+            for namespace in list(_browsers):
+                await _close_browser(namespace)
+            logger.info("Shared browsers shut down")
         _browser_semaphore = None
-        _scraping_agent = None
+        _scraping_agents.clear()
 
 
 # ---------------------------------------------------------------------------
-# ScrapingAgent (web-core) singleton — used by extract()
+# ScrapingAgent (web-core), one per namespace — used by extract()
 # ---------------------------------------------------------------------------
 
-_scraping_agent: ScrapingAgent | None = None
+# Live agents at once. The native headless leg opens and closes its browser
+# on every scrape, so an agent mostly holds its learned strategy order and
+# robots.txt cache. A dropped agent is rebuilt on the user's next extract with
+# the same persisted identity seed.
+_MAX_USER_AGENTS = 32
+
+# Agents by namespace, least recently used first.
+_scraping_agents: collections.OrderedDict[str, ScrapingAgent] = (
+    collections.OrderedDict()
+)
 _agent_lock = asyncio.Lock()
 
 
@@ -379,13 +509,23 @@ def _build_scraping_agent(stealth: bool = True) -> ScrapingAgent:
 
 
 async def _get_scraping_agent(stealth: bool = True) -> ScrapingAgent:
-    """Return a process-wide ScrapingAgent, building one on first use."""
-    global _scraping_agent
+    """Return the caller's ScrapingAgent, building one on first use.
+
+    Each namespace has its own agent: strategy cache, robots cache and the
+    identity seed persisted under its ``sub_root``. Beyond
+    ``_MAX_USER_AGENTS`` the least recently used agent is dropped.
+    """
+    namespace = current_sub()
     async with _agent_lock:
-        if _scraping_agent is None:
-            logger.info("Initialising web-core ScrapingAgent")
-            _scraping_agent = _build_scraping_agent(stealth=stealth)
-        return _scraping_agent
+        agent = _scraping_agents.get(namespace)
+        if agent is not None:
+            _scraping_agents.move_to_end(namespace)
+            return agent
+        logger.info("Initialising web-core ScrapingAgent")
+        agent = _scraping_agents[namespace] = _build_scraping_agent(stealth=stealth)
+        while len(_scraping_agents) > _MAX_USER_AGENTS:
+            _scraping_agents.popitem(last=False)
+        return agent
 
 
 # ---------------------------------------------------------------------------
@@ -453,7 +593,9 @@ async def _extract_with_markitdown(url: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-_LLMS_TXT_NEG_CACHE: dict[str, float] = {}
+# Origins without an llms.txt, by (namespace, origin): each user's probes are
+# remembered for that user, like the rest of their browsing state.
+_LLMS_TXT_NEG_CACHE: dict[tuple[str, str], float] = {}
 _LLMS_TXT_NEG_TTL_SECONDS = 600.0
 _LLMS_TXT_MIN_CHARS = 80
 
@@ -476,8 +618,9 @@ async def probe_llms_txt(url: str) -> str | None:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return None
     origin = f"{parsed.scheme}://{parsed.netloc}"
+    neg_key = (current_sub(), origin)
     now = time.monotonic()
-    neg_until = _LLMS_TXT_NEG_CACHE.get(origin)
+    neg_until = _LLMS_TXT_NEG_CACHE.get(neg_key)
     if neg_until is not None and now < neg_until:
         return None
 
@@ -506,7 +649,7 @@ async def probe_llms_txt(url: str) -> str | None:
     except Exception:
         pass
 
-    _LLMS_TXT_NEG_CACHE[origin] = now + _LLMS_TXT_NEG_TTL_SECONDS
+    _LLMS_TXT_NEG_CACHE[neg_key] = now + _LLMS_TXT_NEG_TTL_SECONDS
     return None
 
 
@@ -701,6 +844,24 @@ async def crawl(
         failed definitively is left out. ``max_pages`` counts loaded pages
         only.
     """
+    try:
+        crawler = await _get_crawler(stealth)
+    except BrowsersBusyError as exc:
+        return f"Error: {exc}"
+    try:
+        return await _crawl_pages(crawler, urls, depth, max_pages, format)
+    finally:
+        await _release_crawler(crawler)
+
+
+async def _crawl_pages(
+    crawler: AsyncWebCrawler,
+    urls: list[str],
+    depth: int,
+    max_pages: int,
+    format: str,
+) -> str:
+    """Crawl ``urls`` with the leased *crawler*; see :func:`crawl`."""
     logger.info(f"Crawling {len(urls)} URLs with depth={depth}")
 
     all_results = []
@@ -708,7 +869,6 @@ async def crawl(
     visited: set[str] = set()
     roots = set(urls)
 
-    crawler = await _get_crawler(stealth)
     sem = _get_semaphore()
 
     for root_url in urls:
@@ -811,13 +971,26 @@ async def sitemap(
         definitively is listed as found (dropped when robots.txt is
         respected and it did not load).
     """
+    try:
+        crawler = await _get_crawler(stealth=False)
+    except BrowsersBusyError as exc:
+        return f"Error: {exc}"
+    try:
+        return await _map_pages(crawler, urls, depth, max_pages)
+    finally:
+        await _release_crawler(crawler)
+
+
+async def _map_pages(
+    crawler: AsyncWebCrawler, urls: list[str], depth: int, max_pages: int
+) -> str:
+    """Map ``urls`` with the leased *crawler*; see :func:`sitemap`."""
     logger.info(f"Mapping {len(urls)} URLs")
 
     all_urls: list[dict[str, object]] = []
     visited: set[str] = set()
     roots = set(urls)
 
-    crawler = await _get_crawler(stealth=False)
     sem = _get_semaphore()
 
     for root_url in urls:
@@ -933,7 +1106,20 @@ async def list_media(
     if not is_safe_url(url):
         return json.dumps({"error": "Security Alert: Unsafe URL blocked"})
 
-    crawler = await _get_crawler(stealth=False)
+    try:
+        crawler = await _get_crawler(stealth=False)
+    except BrowsersBusyError as exc:
+        return f"Error: {exc}"
+    try:
+        return await _list_page_media(crawler, url, media_type, max_items)
+    finally:
+        await _release_crawler(crawler)
+
+
+async def _list_page_media(
+    crawler: AsyncWebCrawler, url: str, media_type: str, max_items: int
+) -> str:
+    """List the media of ``url`` with the leased *crawler*; see :func:`list_media`."""
     sem = _get_semaphore()
 
     async with sem:

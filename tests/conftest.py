@@ -74,6 +74,20 @@ def _stub_lifespan_heavy_init():
 
 
 @pytest.fixture(autouse=True)
+def _served_as_single_user(monkeypatch):
+    """Tools run as on a server started with ``auth = "no-auth"``.
+
+    A process that has not started serving counts as multi-user, and the
+    in-process tests never start one. Tests of the multi-user behaviour set
+    ``_served_auth_mode`` themselves; the setattr also undoes the mode a
+    started server records, so one test's server never decides for the next.
+    """
+    import wet.server as srv
+
+    monkeypatch.setattr(srv, "_served_auth_mode", "no-auth")
+
+
+@pytest.fixture(autouse=True)
 def _disable_uvx_tool_venv_detection(monkeypatch):
     """Default ``is_uvx_tool_venv`` to ``False`` for all tests.
 
@@ -111,24 +125,27 @@ def sample_query():
 
 @pytest.fixture(autouse=True)
 async def _reset_crawler_singleton():
-    """Reset the crawler singleton state before and after each test.
+    """Reset the crawler pool state before and after each test.
 
     This ensures tests do not leak state between each other when the
-    singleton browser pool is involved.
+    browser pool or the scraping agents are involved. The pool condition and
+    the semaphore bind to the event loop of the test that first waits on them.
     """
     import wet.sources.crawler as crawler_mod
 
     # Reset before test
-    crawler_mod._crawler_instance = None
-    crawler_mod._crawler_stealth = False
+    crawler_mod._browsers.clear()
+    crawler_mod._pool_cond = None
     crawler_mod._browser_semaphore = None
+    crawler_mod._scraping_agents.clear()
 
     yield
 
     # Reset after test
-    crawler_mod._crawler_instance = None
-    crawler_mod._crawler_stealth = False
+    crawler_mod._browsers.clear()
+    crawler_mod._pool_cond = None
     crawler_mod._browser_semaphore = None
+    crawler_mod._scraping_agents.clear()
 
 
 @pytest.fixture(autouse=True)

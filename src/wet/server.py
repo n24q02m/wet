@@ -2700,6 +2700,37 @@ def _backend_model_identity(backend: Any) -> str | None:
     return model if isinstance(model, str) else None
 
 
+MULTI_USER_CONFIG_SET_DISABLED = (
+    "Error: config set is disabled on a multi-user server (auth=multi): "
+    "runtime settings apply to every user of the server, so only the operator "
+    "changes them, through LOG_LEVEL, TOOL_TIMEOUT, WET_CACHE and "
+    "WET_SEARCH_BUDGET in the server's environment, then a restart."
+)
+MULTI_USER_DOCS_REINDEX_DISABLED = (
+    "Error: config docs_reindex is disabled on a multi-user server "
+    "(auth=multi): the docs store is shared by every user of the server, so "
+    "only the operator re-indexes a library, with `wet docs reindex <library>` "
+    "on the host."
+)
+MULTI_USER_WARMUP_DISABLED = (
+    "Error: config warmup is disabled on a multi-user server (auth=multi): it "
+    "installs browsers and downloads models for the whole host, so only the "
+    "operator runs it, with `wet warmup` on the host."
+)
+
+
+def _multi_user_server() -> bool:
+    """True when the caller shares this process with other users.
+
+    The auth mode the server started with decides too, not only the request
+    identity: a tool run as a background task may not see the caller's
+    identity. An unknown mode counts as multi-user.
+    """
+    from hull_core.auth.context import current_user
+
+    return _served_auth_mode in (None, "multi") or current_user().mode == "multi"
+
+
 async def _handle_config_status() -> dict[str, Any]:
     await _wait_for_backend_init()
 
@@ -2786,10 +2817,17 @@ async def _handle_config_status() -> dict[str, Any]:
         "search_metrics": search_metrics.snapshot(),
         "search_providers": config_status_providers(),
     }
+    if _multi_user_server():
+        # The search counts add up the searches of every user of the server.
+        del status["search_metrics"]
+        for provider in status["search_providers"]["providers"].values():
+            provider.pop("query_count", None)
     return status
 
 
 def _handle_config_set(key: str | None, value: str | None) -> dict[str, Any]:
+    if _multi_user_server():
+        return {"error": MULTI_USER_CONFIG_SET_DISABLED}
     if not key or value is None:
         return {"error": "key and value are required for set"}
     valid_keys = {
@@ -2857,6 +2895,8 @@ async def _handle_config_cache_clear(*, force: bool = False) -> dict[str, Any]:
 
 
 def _handle_config_docs_reindex(key: str | None) -> dict[str, Any]:
+    if _multi_user_server():
+        return {"error": MULTI_USER_DOCS_REINDEX_DISABLED}
     if not key:
         return {"error": "key (library name) is required"}
     if not _docs_db:
@@ -2881,6 +2921,8 @@ def _handle_config_docs_reindex(key: str | None) -> dict[str, Any]:
 
 
 async def _handle_config_warmup() -> dict[str, Any]:
+    if _multi_user_server():
+        return {"error": MULTI_USER_WARMUP_DISABLED}
     from wet.setup_tool import run_warmup
 
     return await run_warmup()
@@ -2912,10 +2954,12 @@ async def config(
 
     Actions:
     - status: Show current config and status
-    - set: Update runtime setting (key + value required)
+    - set: Update runtime setting (key + value required); refused with auth=multi
     - cache_clear: Clear the caller's web cache
-    - docs_reindex: Force re-index a library (key = library name)
-    - warmup: Pre-download local models and run first-time setup
+    - docs_reindex: Force re-index a library (key = library name); refused
+      with auth=multi
+    - warmup: Pre-download local models and run first-time setup; refused
+      with auth=multi
 
     Provider/model configuration (per-task cells) and auth mode are
     host-owned: edit ~/.wet/config.toml and restart — there is no

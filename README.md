@@ -291,6 +291,15 @@ and install the `wet[identity]` extra. Without the extras the chain keeps
 legacy behaviour (warn-once). `STEALTHFOX_BINARY` points at a patched Firefox
 build to skip the engine download; `IDENTITY_PROFILE_DIR` (default
 `~/.wet/subs/<sub>/profiles`) keeps persistent browser profiles per namespace.
+With `auth = "multi"` each user browses as their own person: only the single
+`default` namespace uses a pinned `WET_IDENTITY_SEED` as is, every other
+namespace derives its own stable seed from the pin, and a pinned
+`IDENTITY_PROFILE_DIR` gets one subdirectory per namespace. The Crawl4AI
+browser behind `crawl`, `map` and media `list` also runs per user, with its
+profile under `~/.wet/subs/<sub>/browser-<pid>`; at most four of these browsers
+run at once, and a new user closes the least recently used idle one. While all
+four are busy a new user waits up to half of `TOOL_TIMEOUT` (60 s when it is
+`0`), then gets an error asking to try again.
 
 **Disable local fallbacks** -- opt out of the heavy in-process local fallbacks
 per capability (e.g. on a slim container that renders/searches/embeds via cloud
@@ -392,7 +401,7 @@ In-repo references (Spec F single source of truth: setup docs live in
 | `extract` | URL -> smart chunks dict (`clean_text` + `markdown` + `structured_data` + `code_blocks` + `metadata`) via `/llms.txt` fast-path + `hull_web` 5-strategy chain. Supports `batch`, `crawl`, `map`, `convert`, deterministic-first `extract_structured`, `agent` (sync or async `job_op`, with `steer` to redirect a running job), `interact`, semantic `diff`, and `monitor` watches/alerts. |
 | `media` | `list` (discover URLs from gallery pages), `download` (SSRF-safe). `analyze` was removed in v2.0.0 -- use `imagine-mcp.understand` instead |
 | `docs_import_source` | Write tool (annotated destructive): index a git repo, a local directory or an OpenAPI/Swagger spec into the docs store, replacing the chunks of `library`/`version` in one transaction. Disabled on a multi-user server. |
-| `config` | `status`, `set`, `cache_clear`, `docs_reindex`, `warmup` |
+| `config` | `status`, `set`, `cache_clear`, `docs_reindex`, `warmup`. On a multi-user server `set`, `docs_reindex` and `warmup` are refused and `status` leaves out the search counts: runtime settings and host maintenance belong to the operator (`wet docs reindex`, `wet warmup` on the host). |
 | `help` | Per-tool documentation: `search`, `extract`, `media`, `config`, `docs_import_source` |
 
 > **Media boundary**: For vision / audio understanding (image captioning,

@@ -25,6 +25,7 @@ import os
 import socket
 import time
 import warnings
+from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -342,6 +343,7 @@ class TestDomainRoundTrip:
 # ---------------------------------------------------------------------------
 
 _GATE_TOKEN = "protocol-gate-user-token"  # test fixture value, not a credential
+_GATE_TOKEN_B = "protocol-gate-second-user"  # test fixture value, not a credential
 
 
 def _gate_docs(tmp_path: Path, marker: str) -> Path:
@@ -355,7 +357,7 @@ def _gate_docs(tmp_path: Path, marker: str) -> Path:
 
 @pytest.fixture
 async def multi_user_server(searxng_server: str, tmp_path):
-    """A real wet HTTP server with ``auth = "multi"`` and one user; yields its URL."""
+    """A real wet HTTP server with ``auth = "multi"`` and two users; yields its URL."""
     from hull_core.auth.tokens import hash_token
 
     env, state = _server_env(tmp_path, searxng_server)
@@ -364,7 +366,10 @@ async def multi_user_server(searxng_server: str, tmp_path):
     users_file.write_text(
         "[users.alice]\n"
         f'token_hash = "{hash_token(_GATE_TOKEN)}"\n'
-        'enabled = true\nnamespace = "alice"\n',
+        'enabled = true\nnamespace = "alice"\n'
+        "[users.bob]\n"
+        f'token_hash = "{hash_token(_GATE_TOKEN_B)}"\n'
+        'enabled = true\nnamespace = "bob"\n',
         encoding="utf-8",
     )
     # Path.home() is the tmp instance home, so this is the server's config.
@@ -387,18 +392,16 @@ async def multi_user_server(searxng_server: str, tmp_path):
         stop_supervised(proc)
 
 
-@pytest.fixture
-async def multi_user_session(multi_user_server: str):
-    """One plain MCP session (no tasks capability) as the multi-user server's user."""
-    headers = {"Authorization": f"Bearer {_GATE_TOKEN}"}
+@asynccontextmanager
+async def _user_session(url: str, token: str):
+    """One plain MCP session (no tasks capability) as the user holding ``token``."""
+    headers = {"Authorization": f"Bearer {token}"}
     try:
         # The MCP client is built on httpx2, so the session uses its client.
         async with httpx2.AsyncClient(
             headers=headers, timeout=httpx2.Timeout(120.0)
         ) as client:
-            async with streamable_http_client(
-                multi_user_server, http_client=client
-            ) as (
+            async with streamable_http_client(url, http_client=client) as (
                 read_stream,
                 write_stream,
             ):
@@ -415,6 +418,13 @@ async def multi_user_session(multi_user_server: str):
             )
         else:
             raise
+
+
+@pytest.fixture
+async def multi_user_session(multi_user_server: str):
+    """One plain MCP session as the multi-user server's first user."""
+    async with _user_session(multi_user_server, _GATE_TOKEN) as session:
+        yield session
 
 
 class TestDocsImportSource:
@@ -564,6 +574,39 @@ class TestDocsImportSource:
 
         after = await multi_user_session.call_tool("search", {"action": "docs_status"})
         assert after.structured_content == before.structured_content
+
+
+class TestConfigOnAMultiUserServer:
+    async def test_runtime_settings_stay_with_the_operator(
+        self, multi_user_server: str, multi_user_session: ClientSession
+    ):
+        """One user can neither change nor read what applies to every user."""
+        searched = await multi_user_session.call_tool(
+            "search", {"action": "search", "query": "python testing"}
+        )
+        assert "python-testing" in parse_allow_error(searched)
+
+        r = await multi_user_session.call_tool(
+            "config", {"action": "set", "key": "log_level", "value": "DEBUG"}
+        )
+        assert r.is_error, parse_allow_error(r)
+        assert "auth=multi" in r.structured_content["error"]
+
+        async with _user_session(multi_user_server, _GATE_TOKEN_B) as second:
+            r = await second.call_tool("config", {"action": "status"})
+            reindex = await second.call_tool(
+                "config", {"action": "docs_reindex", "key": "python-testing"}
+            )
+        # The docs store is shared: re-indexing a library stays on the host.
+        assert reindex.is_error, parse_allow_error(reindex)
+        assert "auth=multi" in reindex.structured_content["error"]
+        status = r.structured_content
+        assert status["auth"]["namespace"] == "bob"
+        # The server started with LOG_LEVEL=WARNING (see _server_env).
+        assert status["settings"]["log_level"] == "WARNING", status["settings"]
+        assert "search_metrics" not in status, status.get("search_metrics")
+        providers = status["search_providers"]["providers"]
+        assert not [name for name, card in providers.items() if "query_count" in card]
 
 
 # ---------------------------------------------------------------------------
