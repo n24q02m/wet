@@ -2082,8 +2082,14 @@ async def extract(  # noqa: PLR0913
                     "error": 'Error: urls is required for extract action. Example: extract(action="extract", urls=["https://example.com/page"])'
                 }
             urls = urls[:_MAX_EXTRACT_URLS]
-            # Unsorted: the results follow the request order.
-            cache_params = {"urls": urls, "format": format, "stealth": stealth}
+            # Unsorted: the results follow the request order. "url_order" keeps
+            # rows that earlier releases keyed on sorted urls from matching.
+            cache_params = {
+                "urls": urls,
+                "url_order": "request",
+                "format": format,
+                "stealth": stealth,
+            }
             cached = await _cache_get("extract", cache_params)
             if cached:
                 return _payload(cached)
@@ -2116,6 +2122,7 @@ async def extract(  # noqa: PLR0913
             urls = urls[:_MAX_EXTRACT_URLS]
             cache_params = {
                 "urls": urls,  # unsorted: the first root claims shared pages
+                "url_order": "request",  # never matches a sorted-urls row
                 "depth": depth,
                 "max_pages": max_pages,
                 "format": format,
@@ -2145,6 +2152,7 @@ async def extract(  # noqa: PLR0913
             urls = urls[:_MAX_EXTRACT_URLS]
             cache_params = {
                 "urls": urls,  # unsorted: the first root claims shared pages
+                "url_order": "request",  # never matches a sorted-urls row
                 "depth": depth,
                 "max_pages": max_pages,
             }

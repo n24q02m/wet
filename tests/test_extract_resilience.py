@@ -1155,6 +1155,52 @@ async def test_extract_tool_cache_key_keeps_the_url_order(
     assert len(calls) == 4  # each order fetched both URLs once, then hit its entry
 
 
+def _store_row_keyed_on_sorted_urls(cache, kind, old_params, rows):
+    """Write ``rows`` the way earlier releases did, under ``urls`` sorted.
+
+    The cache is closed afterwards, so the next tool call reads the row back
+    from its SQLite file, as a server started after an upgrade would.
+    """
+    from wet import server
+
+    assert old_params["urls"] == sorted(old_params["urls"])
+    cache.set(kind, old_params, json.dumps(rows), None, server.current_sub())
+    cache.close()
+
+
+async def test_extract_tool_ignores_a_row_cached_under_the_sorted_url_key(
+    fast_retry, breaker_clock, allow_hosts, tool_cache
+):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    calls: list[str] = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=HTML, headers={"content-type": "text/html"})
+
+    agent = _http_only_agent(handler)
+    a, b = "https://one.example/page", "https://two.example/page"
+    # An earlier release cached extract(urls=[b, a]) under sorted urls [a, b].
+    _store_row_keyed_on_sorted_urls(
+        tool_cache,
+        "extract",
+        {"urls": [a, b], "format": "markdown", "stealth": False},
+        [{"url": b, "content": "stale"}, {"url": a, "content": "stale"}],
+    )
+
+    with patch.object(crawler, "_get_scraping_agent", AsyncMock(return_value=agent)):
+        result = await server.extract(action="extract", urls=[a, b])
+    entries = tool_payload(result)["results"]
+
+    assert [entry["url"] for entry in entries] == [a, b]
+    assert all(entry.get("content") != "stale" for entry in entries)
+    assert len(calls) == 2  # both URLs were fetched, the old row was not served
+
+
 # ---------------------------------------------------------------------------
 # crawl: a root that could not be fetched is an error entry, never an empty
 # success, so the tool cache can tell a transient failure from an answer
@@ -1441,6 +1487,41 @@ async def test_crawl_tool_cache_key_keeps_the_url_order(allow_hosts, tool_cache)
     assert browser.calls == [a, b, b, a]  # the last two calls hit their entries
 
 
+async def test_crawl_tool_ignores_a_row_cached_under_the_sorted_url_key(
+    allow_hosts, tool_cache
+):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    a, b = "https://site.example/a", "https://site.example/b"
+    browser = _FakeCrawler({a: _crawled(200, links=[b]), b: _crawled(200, links=[a])})
+    # An earlier release cached crawl(urls=[b, a]) under sorted urls [a, b].
+    _store_row_keyed_on_sorted_urls(
+        tool_cache,
+        "crawl",
+        {
+            "urls": [a, b],
+            "depth": 1,
+            "max_pages": 20,
+            "format": "markdown",
+            "stealth": False,
+        },
+        [
+            {"url": b, "depth": 0, "content": "stale"},
+            {"url": a, "depth": 1, "content": "stale"},
+        ],
+    )
+
+    with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+        result = await server.extract(action="crawl", urls=[a, b], depth=1)
+    pages = tool_payload(result)["results"]
+
+    assert [(page["url"], page["depth"]) for page in pages] == [(a, 0), (b, 1)]
+    assert browser.calls == [a, b]  # crawled again, the old row was not served
+
+
 # ---------------------------------------------------------------------------
 # map: a root that could not be fetched is an error entry, not a discovered
 # URL, so the tool cache can tell a transient failure from an answer
@@ -1664,6 +1745,34 @@ async def test_map_tool_cache_key_keeps_the_url_order(allow_hosts, tool_cache):
         * 2
     )
     assert browser.calls == [a, b, b, a]  # the last two calls hit their entries
+
+
+async def test_map_tool_ignores_a_row_cached_under_the_sorted_url_key(
+    allow_hosts, tool_cache
+):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    a, b = "https://site.example/a", "https://site.example/b"
+    browser = _FakeCrawler({a: _crawled(200, links=[b]), b: _crawled(200, links=[a])})
+    # An earlier release cached map(urls=[b, a]) under sorted urls [a, b].
+    _store_row_keyed_on_sorted_urls(
+        tool_cache,
+        "map",
+        {"urls": [a, b], "depth": 1, "max_pages": 20},
+        [{"url": b, "depth": 0}, {"url": a, "depth": 1}],
+    )
+
+    with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+        result = await server.extract(action="map", urls=[a, b], depth=1)
+
+    assert tool_payload(result)["results"] == [
+        {"url": a, "depth": 0},
+        {"url": b, "depth": 1},
+    ]
+    assert browser.calls == [a, b]  # mapped again, the old row was not served
 
 
 async def test_map_root_reached_first_as_a_link_still_reports_its_failure(
