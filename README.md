@@ -392,7 +392,7 @@ In-repo references (Spec F single source of truth: setup docs live in
 | `extract` | URL -> smart chunks dict (`clean_text` + `markdown` + `structured_data` + `code_blocks` + `metadata`) via `/llms.txt` fast-path + `hull_web` 5-strategy chain. Supports `batch`, `crawl`, `map`, `convert`, deterministic-first `extract_structured`, `agent` (sync or async `job_op`, with `steer` to redirect a running job), `interact`, semantic `diff`, and `monitor` watches/alerts. |
 | `media` | `list` (discover URLs from gallery pages), `download` (SSRF-safe). `analyze` was removed in v2.0.0 -- use `imagine-mcp.understand` instead |
 | `docs_import_source` | Write tool (annotated destructive): index a git repo, a local directory or an OpenAPI/Swagger spec into the docs store, replacing the chunks of `library`/`version` in one transaction. Disabled on a multi-user server. |
-| `config` | `status`, `set`, `cache_clear`, `docs_reindex`, `warmup` |
+| `config` | `status`, `set`, `cache_clear`, `docs_reindex`, `warmup`. On a multi-user server `set`, `docs_reindex` and `warmup` are refused and `status` leaves out the search counts: runtime settings and host maintenance belong to the operator (`wet docs reindex`, `wet warmup` on the host). |
 | `help` | Per-tool documentation: `search`, `extract`, `media`, `config`, `docs_import_source` |
 
 > **Media boundary**: For vision / audio understanding (image captioning,
