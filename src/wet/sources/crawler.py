@@ -806,7 +806,10 @@ async def sitemap(
     Returns:
         JSON string with discovered URLs. A root URL that could not be
         fetched gets a ``{"url": ..., "error": ...}`` entry instead, marked
-        ``"transient": true`` by the same rules as :func:`crawl`.
+        ``"transient": true`` by the same rules as :func:`crawl`. A linked URL
+        that failed transiently gets the same entry; one that failed
+        definitively is listed as found (dropped when robots.txt is
+        respected and it did not load).
     """
     logger.info(f"Mapping {len(urls)} URLs")
 
@@ -853,10 +856,12 @@ async def sitemap(
                     )
 
                     failure = _crawl_page_failure(result)
-                    if failure is not None and url in roots:
-                        # Report why instead of listing the root as discovered
+                    if failure is not None and (
+                        url in roots or failure.get("transient")
+                    ):
+                        # Report why instead of listing the URL as discovered
                         # (or dropping it): either would cache the failure as
-                        # a good map.
+                        # a good map. A definitive linked failure is handled below.
                         site_urls[-1] = {"url": url, **failure}
                     elif settings.respect_robots_txt and not result.success:
                         site_urls.pop()
@@ -871,9 +876,8 @@ async def sitemap(
 
                 except Exception as e:
                     logger.debug(f"Error mapping {url}: {e}")
-                    if url in roots:
-                        # The browser gave no answer from the host.
-                        site_urls[-1] = {"url": url, "error": str(e), "transient": True}
+                    # The browser gave no answer from the host: worth retrying.
+                    site_urls[-1] = {"url": url, "error": str(e), "transient": True}
 
         all_urls.extend(site_urls)
 

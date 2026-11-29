@@ -1124,6 +1124,37 @@ async def test_extract_tool_still_caches_definitive_failure(
     assert second == first
 
 
+async def test_extract_tool_cache_key_keeps_the_url_order(
+    fast_retry, breaker_clock, allow_hosts, tool_cache
+):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    calls: list[str] = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=HTML, headers={"content-type": "text/html"})
+
+    agent = _http_only_agent(handler)
+    a, b = "https://one.example/page", "https://two.example/page"
+
+    async def extract_tool(urls):
+        with patch.object(
+            crawler, "_get_scraping_agent", AsyncMock(return_value=agent)
+        ):
+            result = await server.extract(action="extract", urls=urls)
+        return [entry["url"] for entry in tool_payload(result)["results"]]
+
+    orders = [await extract_tool(urls) for urls in ([a, b], [b, a], [a, b], [b, a])]
+
+    # Results follow the request order, so each order has its own cache entry.
+    assert orders == [[a, b], [b, a], [a, b], [b, a]]
+    assert len(calls) == 4  # each order fetched both URLs once, then hit its entry
+
+
 # ---------------------------------------------------------------------------
 # crawl: a root that could not be fetched is an error entry, never an empty
 # success, so the tool cache can tell a transient failure from an answer
@@ -1388,6 +1419,28 @@ async def test_crawl_tool_cache_key_includes_format_and_stealth(
     assert again == markdown
 
 
+async def test_crawl_tool_cache_key_keeps_the_url_order(allow_hosts, tool_cache):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    a, b = "https://site.example/a", "https://site.example/b"
+    browser = _FakeCrawler({a: _crawled(200, links=[b]), b: _crawled(200, links=[a])})
+
+    async def crawl_tool(urls):
+        with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+            result = await server.extract(action="crawl", urls=urls, depth=1)
+        return [(e["url"], e["depth"]) for e in tool_payload(result)["results"]]
+
+    crawls = [await crawl_tool(urls) for urls in ([a, b], [b, a], [a, b], [b, a])]
+
+    # The first root claims the pages both roots link to, so the order changes
+    # the answer and each order has its own cache entry.
+    assert crawls == [[(a, 0), (b, 1)], [(b, 0), (a, 1)]] * 2
+    assert browser.calls == [a, b, b, a]  # the last two calls hit their entries
+
+
 # ---------------------------------------------------------------------------
 # map: a root that could not be fetched is an error entry, not a discovered
 # URL, so the tool cache can tell a transient failure from an answer
@@ -1496,7 +1549,65 @@ async def test_map_tool_cache_key_leaves_out_format_and_stealth_it_ignores(
     assert styled == plain
 
 
-async def test_map_keeps_listing_linked_urls_whose_own_fetch_failed(
+@pytest.mark.parametrize("case", sorted(_TRANSIENT_ROOTS))
+async def test_map_tool_does_not_cache_a_map_whose_link_failed_transiently(
+    allow_hosts, tool_cache, case
+):
+    root = "https://map.example/docs"
+    child = f"https://map.example/docs/{case}"
+    browser = _FakeCrawler(
+        {root: _crawled(200, links=[child]), child: _TRANSIENT_ROOTS[case]}
+    )
+    first = await _map_tool(browser, root)
+    second = await _map_tool(browser, root)
+
+    assert browser.calls == [root, child, root, child]  # the repeat mapped again
+    found, failure = first
+    assert found == {"url": root, "depth": 0}
+    assert failure["url"] == child
+    assert failure["error"]
+    assert failure["transient"] is True
+    assert "depth" not in failure
+    assert second == first
+
+
+@pytest.mark.parametrize(
+    ("respect_robots", "listed"), [(False, ["gone", "denied"]), (True, ["gone"])]
+)
+async def test_map_tool_caches_a_map_whose_link_failed_definitively(
+    allow_hosts, tool_cache, monkeypatch, respect_robots, listed
+):
+    from wet.sources import crawler
+
+    monkeypatch.setattr(crawler.settings, "respect_robots_txt", respect_robots)
+    root = "https://map.example/docs"
+    links = {
+        "gone": "https://map.example/docs/gone",
+        "denied": "https://map.example/private",
+    }
+    browser = _FakeCrawler(
+        {
+            root: _crawled(200, links=list(links.values())),
+            links["gone"]: _crawled(404),
+            links["denied"]: _crawled(
+                403, success=False, error="Access denied by robots.txt"
+            ),
+        }
+    )
+    first = await _map_tool(browser, root)
+    second = await _map_tool(browser, root)
+
+    # Unchanged for a linked URL that failed definitively: it stays listed as
+    # found, unless RESPECT_ROBOTS_TXT drops a URL that did not load.
+    assert browser.calls == [root, *links.values()]  # the repeat hit the cache
+    assert first == [
+        {"url": root, "depth": 0},
+        *({"url": links[name], "depth": 1} for name in listed),
+    ]
+    assert second == first
+
+
+async def test_map_reports_linked_urls_that_failed_transiently_without_their_links(
     allow_hosts, monkeypatch
 ):
     from wet.sources import crawler
@@ -1504,19 +1615,55 @@ async def test_map_keeps_listing_linked_urls_whose_own_fetch_failed(
     monkeypatch.setattr(crawler.settings, "respect_robots_txt", True)
     root = "https://map.example/docs"
     denied, broken = "https://map.example/private", "https://map.example/broken"
+    down, behind = "https://map.example/down", "https://map.example/behind"
     browser = _FakeCrawler(
         {
-            root: _crawled(200, links=[denied, broken]),
+            root: _crawled(200, links=[denied, broken, down]),
             denied: _crawled(403, success=False, error="Access denied by robots.txt"),
             broken: RuntimeError("Browser has been closed"),
+            down: _crawled(502, links=[behind]),
         }
     )
-    out = await _map(browser, [root], depth=1)
+    out = await _map(browser, [root], depth=2)
 
-    # Unchanged for linked URLs: a robots-denied one is dropped, one whose
-    # fetch raised stays listed as found.
-    assert browser.calls == [root, denied, broken]
-    assert out == [{"url": root, "depth": 0}, {"url": broken, "depth": 1}]
+    # A robots-denied linked URL is still dropped. One whose fetch raised or
+    # answered a transient error page is reported, and the links on that
+    # error page are not followed.
+    assert browser.calls == [root, denied, broken, down]
+    assert out == [
+        {"url": root, "depth": 0},
+        {"url": broken, "error": "Browser has been closed", "transient": True},
+        {"url": down, "error": "HTTP 502", "transient": True},
+    ]
+
+
+async def test_map_tool_cache_key_keeps_the_url_order(allow_hosts, tool_cache):
+    from structured import payload as tool_payload
+
+    from wet import server
+    from wet.sources import crawler
+
+    a, b = "https://site.example/a", "https://site.example/b"
+    browser = _FakeCrawler({a: _crawled(200, links=[b]), b: _crawled(200, links=[a])})
+
+    async def map_tool(urls):
+        with patch.object(crawler, "_get_crawler", AsyncMock(return_value=browser)):
+            result = await server.extract(action="map", urls=urls, depth=1)
+        return tool_payload(result)["results"]
+
+    maps = [await map_tool(urls) for urls in ([a, b], [b, a], [a, b], [b, a])]
+
+    # The first root claims the URLs both roots link to, so the order changes
+    # the answer and each order has its own cache entry.
+    assert (
+        maps
+        == [
+            [{"url": a, "depth": 0}, {"url": b, "depth": 1}],
+            [{"url": b, "depth": 0}, {"url": a, "depth": 1}],
+        ]
+        * 2
+    )
+    assert browser.calls == [a, b, b, a]  # the last two calls hit their entries
 
 
 async def test_map_root_reached_first_as_a_link_still_reports_its_failure(

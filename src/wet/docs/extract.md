@@ -133,7 +133,8 @@ fails definitively is left out: a root that loaded but whose links all failed
 definitively returns just the root page, and that result is cached.
 `max_pages` counts loaded pages only. Crawl does not use the extract retry or
 circuit breaker, so its entries never carry `retry_after`. A cached crawl is
-reused only for the same `urls`, `depth`, `max_pages`, `format` and `stealth`.
+reused only for the same `urls` in the same order, `depth`, `max_pages`,
+`format` and `stealth`.
 
 ---
 
@@ -152,13 +153,20 @@ Discover site structure without extracting content.
 
 **Failures:** a root URL that could not be fetched gets an error entry instead
 of being listed as discovered, by the same rules as `crawl`:
-`"transient": true` (not cached) when there was no HTTP answer at all or HTTP
-429/502/503/504 or 520-524, and no `transient` field (cached) for HTTP 404 or
-500, a `robots.txt` denial or an unsafe URL. Linked URLs are listed as they are
-found, and their own fetch failures are not reported (with
-`RESPECT_ROBOTS_TXT=true`, a linked URL whose fetch failed is dropped). `map`
-never uses stealth and returns bare URLs, so `format` and `stealth` do not
-change its result or its cache entry.
+`"transient": true` when there was no HTTP answer at all or HTTP
+429/502/503/504 or 520-524, and no `transient` field for HTTP 404 or 500, a
+`robots.txt` denial or an unsafe URL. A linked URL whose fetch failed
+transiently gets the same `"transient": true` entry instead of being listed,
+and the links on its page are not followed. A map that contains a
+`"transient": true` entry, for a root or a linked URL, is not cached, so
+calling again maps again; a definitive root error entry is cached. A linked
+URL whose fetch failed definitively is still listed as discovered and the map
+is cached (with
+`RESPECT_ROBOTS_TXT=true`, a linked URL the browser reports as not loaded,
+such as a `robots.txt` denial, is dropped instead). `map` never uses stealth
+and returns bare URLs, so `format` and `stealth` do not change its result or
+its cache entry. A cached map is reused only for the same `urls` in the same
+order, `depth` and `max_pages`.
 
 ---
 
@@ -359,3 +367,8 @@ The `stealth` parameter enables:
 
 When `WET_CACHE=true` (default), all extraction results are cached locally:
 - extract/crawl/map: 1 day TTL
+
+The cache key keeps `urls` in the order given, so the same URLs in another
+order are fetched again: `extract` returns its results in request order, and
+the first root of a `crawl` or `map` claims the pages that several roots link
+to.
