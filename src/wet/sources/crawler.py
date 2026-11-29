@@ -42,9 +42,12 @@ from wet.security import safe_httpx_client as _safe_httpx_client
 from wet.sources._smart_chunks import smart_chunks
 from wet.sources.resilience import (
     CircuitOpenError,
+    OutcomeReportingStrategy,
     RetryingHttpClient,
     extract_breaker,
     host_key,
+    is_transient_curl_error,
+    is_transient_status,
     observe_fetches,
     request_with_retry,
 )
@@ -333,6 +336,13 @@ def _build_scraping_agent(stealth: bool = True) -> ScrapingAgent:
 
     ``respect_robots`` follows ``RESPECT_ROBOTS_TXT``. The setting defaults to
     False to preserve wet's historical behaviour for existing deployments.
+
+    Legs that fetch without the retry layer report how they ended, so a
+    transient failure on any of them is not cached as a definitive answer:
+    ``tls_spoof`` (its status, and curl_cffi timeout/connection errors) and
+    the local browser legs ``headless`` and ``invisible`` (the target's
+    status). ``browserless`` and ``captcha`` return a fixed status of their
+    own, which would overwrite a real signal, so they report nothing.
     """
     identity = _resolve_identity()
     strategies: dict[str, Any] = {
@@ -343,11 +353,15 @@ def _build_scraping_agent(stealth: bool = True) -> ScrapingAgent:
             # SSRF-guarded client.
             http_client=RetryingHttpClient(_safe_httpx_client),
         ),
-        "tls_spoof": TLSSpoofStrategy(
-            timeout=settings.crawler_timeout, identity=identity
+        "tls_spoof": OutcomeReportingStrategy(
+            TLSSpoofStrategy(timeout=settings.crawler_timeout, identity=identity),
+            is_transient_error=is_transient_curl_error,
         ),
     }
     strategies.update(_build_headless_strategies(stealth, identity=identity))
+    for name in ("headless", "invisible"):
+        if name in strategies:
+            strategies[name] = OutcomeReportingStrategy(strategies[name])
     # Optional, key-gated CAPTCHA tier: appended LAST so it is only reached after
     # the lighter strategies fail validation (e.g. on a Cloudflare Turnstile).
     # Lazy-imported so the heavier CapSolver/patchright path loads only when a key
@@ -525,7 +539,11 @@ async def extract(
 
     Returns:
         JSON string of smart-chunks dicts (one per URL). Failed URLs
-        produce ``{"url": ..., "error": "..."}`` entries.
+        produce ``{"url": ..., "error": "..."}`` entries. A failure caused
+        by a transient error (connection error, timeout, HTTP
+        429/502/503/504 or 520-524) also carries ``"transient": true``; a
+        URL skipped because its host's circuit is open carries
+        ``retry_after`` (seconds) instead.
     """
     del format, scan_full_page, delay_before_return_html, page_timeout  # reserved
 
@@ -618,6 +636,9 @@ async def extract(
                     breaker.record_failure(
                         host, retry_after=outcome.retry_after, token=probe
                     )
+                    # Marks the failure as worth retrying, so callers and the
+                    # tool cache can tell it from a definitive answer (a 404).
+                    result["transient"] = True
                 return result
             finally:
                 # A no-op once the probe settled above.
@@ -629,6 +650,30 @@ async def extract(
 
     logger.info(f"Extracted {len(results)} pages")
     return json.dumps(results, ensure_ascii=False, indent=2)
+
+
+def _crawl_page_failure(result: Any) -> dict[str, Any] | None:
+    """Why a crawled page did not load, or None when it did.
+
+    Crawl4AI marks any page that returned HTML as a success, so an HTTP
+    error status counts as a failure too. The status is the last redirect
+    hop's when Crawl4AI reports one. A failure with no HTTP status (a
+    navigation error or timeout) or with a transient status is marked
+    ``transient``.
+    """
+    status = getattr(result, "redirected_status_code", None)
+    if not isinstance(status, int):
+        status = getattr(result, "status_code", None)
+    has_status = isinstance(status, int)
+    if result.success and not (has_status and status >= 400):
+        return None
+    failure: dict[str, Any] = {
+        "error": result.error_message
+        or (f"HTTP {status}" if has_status else "Failed to load page")
+    }
+    if not has_status or is_transient_status(status):
+        failure["transient"] = True
+    return failure
 
 
 async def crawl(
@@ -648,12 +693,20 @@ async def crawl(
         stealth: Enable stealth mode
 
     Returns:
-        JSON string with crawled content
+        JSON string with crawled content: one entry per loaded page. A root
+        URL that could not be loaded gets a ``{"url": ..., "error": ...}``
+        entry instead, with ``"transient": true`` when the failure was
+        transient (no HTTP answer, or HTTP 429/502/503/504 or 520-524).
+        A linked page that failed transiently gets the same entry; one that
+        failed definitively is left out. ``max_pages`` counts loaded pages
+        only.
     """
     logger.info(f"Crawling {len(urls)} URLs with depth={depth}")
 
     all_results = []
+    pages = 0
     visited: set[str] = set()
+    roots = set(urls)
 
     crawler = await _get_crawler(stealth)
     sem = _get_semaphore()
@@ -661,6 +714,9 @@ async def crawl(
     for root_url in urls:
         if not is_safe_url(root_url):
             logger.warning(f"Skipping unsafe URL: {root_url}")
+            all_results.append(
+                {"url": root_url, "error": "Security Alert: Unsafe URL blocked"}
+            )
             continue
 
         # Use deque for O(1) pops (BFS)
@@ -668,7 +724,7 @@ async def crawl(
             [(root_url, 0)]
         )
 
-        while to_crawl and len(all_results) < max_pages:
+        while to_crawl and pages < max_pages:
             url, current_depth = to_crawl.popleft()
 
             if url in visited or current_depth > depth:
@@ -689,7 +745,8 @@ async def crawl(
                         config=_crawler_run_config(),
                     )
 
-                    if result.success:
+                    failure = _crawl_page_failure(result)
+                    if failure is None:
                         content = (
                             result.markdown
                             if format == "markdown"
@@ -703,6 +760,7 @@ async def crawl(
                                 "content": content[:5000],  # Limit content size
                             }
                         )
+                        pages += 1
 
                         # Add internal links for next depth
                         if current_depth < depth:
@@ -719,8 +777,17 @@ async def crawl(
 
                 except Exception as e:
                     logger.error(f"Error crawling {url}: {e}")
+                    # The browser gave no answer from the host: worth retrying.
+                    failure = {"error": str(e), "transient": True}
 
-    logger.info(f"Crawled {len(all_results)} pages")
+            # A root that could not be loaded must not vanish from the result:
+            # an empty list would be cached as a successful crawl. A linked page
+            # that failed transiently is reported too, so the partial crawl is
+            # not cached; one that failed definitively is left out.
+            if failure is not None and (url in roots or failure.get("transient")):
+                all_results.append({"url": url, **failure})
+
+    logger.info(f"Crawled {pages} pages")
     return json.dumps(all_results, ensure_ascii=False, indent=2)
 
 
@@ -737,12 +804,18 @@ async def sitemap(
         max_pages: Maximum pages to discover
 
     Returns:
-        JSON string with discovered URLs
+        JSON string with discovered URLs. A root URL that could not be
+        fetched gets a ``{"url": ..., "error": ...}`` entry instead, marked
+        ``"transient": true`` by the same rules as :func:`crawl`. A linked URL
+        that failed transiently gets the same entry; one that failed
+        definitively is listed as found (dropped when robots.txt is
+        respected and it did not load).
     """
     logger.info(f"Mapping {len(urls)} URLs")
 
     all_urls: list[dict[str, object]] = []
     visited: set[str] = set()
+    roots = set(urls)
 
     crawler = await _get_crawler(stealth=False)
     sem = _get_semaphore()
@@ -750,6 +823,9 @@ async def sitemap(
     for root_url in urls:
         if not is_safe_url(root_url):
             logger.warning(f"Skipping unsafe URL: {root_url}")
+            all_urls.append(
+                {"url": root_url, "error": "Security Alert: Unsafe URL blocked"}
+            )
             continue
 
         # Use deque for O(1) pops (BFS)
@@ -779,11 +855,17 @@ async def sitemap(
                         config=_crawler_run_config(),
                     )
 
-                    if settings.respect_robots_txt and not result.success:
+                    failure = _crawl_page_failure(result)
+                    if failure is not None and (
+                        url in roots or failure.get("transient")
+                    ):
+                        # Report why instead of listing the URL as discovered
+                        # (or dropping it): either would cache the failure as
+                        # a good map. A definitive linked failure is handled below.
+                        site_urls[-1] = {"url": url, **failure}
+                    elif settings.respect_robots_txt and not result.success:
                         site_urls.pop()
-                        continue
-
-                    if result.success and current_depth < depth:
+                    elif result.success and current_depth < depth:
                         for link in result.links.get("internal", [])[:20]:
                             # Extract URL from dict if necessary
                             link_url = (
@@ -794,6 +876,8 @@ async def sitemap(
 
                 except Exception as e:
                     logger.debug(f"Error mapping {url}: {e}")
+                    # The browser gave no answer from the host: worth retrying.
+                    site_urls[-1] = {"url": url, "error": str(e), "transient": True}
 
         all_urls.extend(site_urls)
 

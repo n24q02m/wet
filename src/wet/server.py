@@ -941,8 +941,10 @@ def _payload_is_error(payload: str) -> bool:
     are cached verbatim and the tool boundary decides what they mean.
 
     A per-URL result list counts as a failure when any entry carries a
-    ``retry_after`` (the host's circuit was open): that answer expires with
-    the cooldown, so caching it would keep reporting the host as down.
+    ``retry_after`` (the host's circuit was open) or ``transient`` (the fetch
+    failed on a connection error, timeout or 429/5xx): both answers can change
+    on the next request, so caching them would keep reporting a host as down
+    for the whole TTL. A definitive failure such as HTTP 404 stays cacheable.
     """
     if payload.startswith("Error"):
         return True
@@ -952,7 +954,8 @@ def _payload_is_error(payload: str) -> bool:
         return False
     if isinstance(data, list):
         return any(
-            isinstance(item, dict) and item.get("retry_after") is not None
+            isinstance(item, dict)
+            and (item.get("retry_after") is not None or bool(item.get("transient")))
             for item in data
         )
     return isinstance(data, dict) and bool(data.get("error"))
@@ -2213,7 +2216,14 @@ async def extract(  # noqa: PLR0913
                     "error": 'Error: urls is required for extract action. Example: extract(action="extract", urls=["https://example.com/page"])'
                 }
             urls = urls[:_MAX_EXTRACT_URLS]
-            cache_params = {"urls": sorted(urls), "format": format, "stealth": stealth}
+            # Unsorted: the results follow the request order. "url_order" keeps
+            # rows that earlier releases keyed on sorted urls from matching.
+            cache_params = {
+                "urls": urls,
+                "url_order": "request",
+                "format": format,
+                "stealth": stealth,
+            }
             cached = await _cache_get("extract", cache_params)
             if cached:
                 return _payload(cached)
@@ -2245,9 +2255,12 @@ async def extract(  # noqa: PLR0913
                 }
             urls = urls[:_MAX_EXTRACT_URLS]
             cache_params = {
-                "urls": sorted(urls),
+                "urls": urls,  # unsorted: the first root claims shared pages
+                "url_order": "request",  # never matches a sorted-urls row
                 "depth": depth,
                 "max_pages": max_pages,
+                "format": format,
+                "stealth": stealth,
             }
             cached = await _cache_get("crawl", cache_params)
             if cached:
@@ -2272,7 +2285,8 @@ async def extract(  # noqa: PLR0913
                 }
             urls = urls[:_MAX_EXTRACT_URLS]
             cache_params = {
-                "urls": sorted(urls),
+                "urls": urls,  # unsorted: the first root claims shared pages
+                "url_order": "request",  # never matches a sorted-urls row
                 "depth": depth,
                 "max_pages": max_pages,
             }

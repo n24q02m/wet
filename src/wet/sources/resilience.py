@@ -18,7 +18,9 @@ Two independent pieces:
 The breaker counts whole extract operations, not single HTTP attempts. The
 retry layer reports how the last fetch inside an operation ended through
 :func:`observe_fetches`, so a 404 (the host answered) never trips the breaker
-while a host that keeps timing out does.
+while a host that keeps timing out does. Strategies that fetch without the
+retry layer (the tls_spoof leg and the local browser legs) report the same
+way through :class:`OutcomeReportingStrategy`.
 
 Clock, sleep and jitter are injectable so tests never wait on real timers.
 """
@@ -152,6 +154,43 @@ def _report(transient: bool, retry_after: float | None = None) -> None:
         outcome.retry_after = retry_after
 
 
+def _report_without_hint(transient: bool) -> None:
+    """Report a fetch whose response headers are not visible.
+
+    Such a report cannot carry a ``Retry-After`` hint, so a hint from an
+    earlier transient report in the same operation is kept while this one is
+    transient too.
+    """
+    outcome = _CURRENT_OUTCOME.get()
+    if outcome is None:
+        return
+    if not (transient and outcome.transient):
+        outcome.retry_after = None
+    outcome.transient = transient
+
+
+def is_transient_status(status: int) -> bool:
+    """Whether an HTTP status means the host failed transiently."""
+    return status in RETRY_STATUSES or status in ORIGIN_DOWN_STATUSES
+
+
+def is_transient_curl_error(exc: BaseException) -> bool:
+    """Whether a curl_cffi error is transient, mirroring :data:`TRANSIENT_ERRORS`.
+
+    Timeouts, connection and DNS failures and a body cut short are transient.
+    TLS errors are not: curl_cffi raises the same class for a broken local CA
+    bundle or TLS engine as for a host's bad certificate.
+    """
+    from curl_cffi.requests import exceptions
+
+    if isinstance(exc, exceptions.SSLError):
+        return False
+    return isinstance(
+        exc,
+        (exceptions.Timeout, exceptions.ConnectionError, exceptions.IncompleteRead),
+    )
+
+
 async def request_with_retry(
     client: httpx.AsyncClient,
     method: str,
@@ -245,6 +284,42 @@ class RetryingHttpClient:
                 clock=self._clock,
                 **kwargs,
             )
+
+
+class OutcomeReportingStrategy:
+    """Wrap a hull-web strategy so its fetches report how they ended.
+
+    For strategies that fetch without :func:`request_with_retry`. A final
+    HTTP status in the result (2xx, 4xx or 5xx) is reported as transient or
+    not by :func:`is_transient_status`. A redirect status or a missing one
+    says nothing about how the host answered, so it is not reported. An
+    exception is reported as transient when ``is_transient_error`` says so,
+    then re-raised. Other attributes come from the wrapped strategy.
+    """
+
+    def __init__(
+        self,
+        wrapped: Any,
+        *,
+        is_transient_error: Callable[[BaseException], bool] | None = None,
+    ) -> None:
+        self.wrapped = wrapped
+        self._is_transient_error = is_transient_error
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.wrapped, name)
+
+    async def fetch(self, url: str, selectors: Any = None) -> Any:
+        try:
+            result = await self.wrapped.fetch(url, selectors)
+        except Exception as exc:
+            if self._is_transient_error is not None and self._is_transient_error(exc):
+                _report_without_hint(True)
+            raise
+        status = getattr(result, "status_code", None)
+        if isinstance(status, int) and (200 <= status < 300 or 400 <= status < 600):
+            _report_without_hint(is_transient_status(status))
+        return result
 
 
 # ---------------------------------------------------------------------------

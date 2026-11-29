@@ -122,7 +122,7 @@ async def test_sitemap_error_handling(mock_crawler_instance):
 
 @pytest.mark.asyncio
 async def test_sitemap_unsafe_url(mock_crawler_instance):
-    """Test that unsafe URLs are skipped."""
+    """Test that unsafe root URLs are reported as errors, never fetched."""
     mock_crawler_instance.arun = AsyncMock()
 
     with (
@@ -136,7 +136,12 @@ async def test_sitemap_unsafe_url(mock_crawler_instance):
         result = await sitemap(["https://unsafe.example.com"], depth=1)
 
     data = json.loads(result)
-    assert len(data) == 0
+    assert data == [
+        {
+            "url": "https://unsafe.example.com",
+            "error": "Security Alert: Unsafe URL blocked",
+        }
+    ]
     mock_crawler_instance.arun.assert_not_called()
 
 

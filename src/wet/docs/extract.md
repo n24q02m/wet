@@ -68,7 +68,30 @@ fast-failed URL returns:
 {"url": "https://down.example/page", "error": "Circuit open for down.example: recent requests failed with transient errors; retry after 42s.", "retry_after": 42}
 ```
 
-A definitive answer such as HTTP 404 never trips the breaker, and one host's
+A URL whose fetch still fails on a transient error once its retries are spent
+(connection error, timeout, HTTP 429/502/503/504 or 520-524) returns its error
+with `"transient": true`:
+
+```json
+{"url": "https://flaky.example/page", "error": "All strategies failed for https://flaky.example/page: ...", "transient": true}
+```
+
+The later legs of the chain are not retried, but they classify their failures
+the same way: `tls_spoof` from its final HTTP status and from timeouts and
+connection errors, and the local browser legs (`headless`, `invisible`) from
+the HTTP status of the page they loaded. When several legs fail, the last one
+that reported a status or error decides, so a host that answers HTTP 503 to
+plain HTTP and HTTP 404 to the browser gets a definitive answer. TLS errors,
+browser navigation errors without a status, and the `browserless` and
+`captcha` legs (which do not expose the target's status) report nothing; when
+no leg reported, the error carries no `transient` field.
+
+Neither answer is cached: calling again fetches the URL again, or fails fast
+while the host's circuit is open. A response that contains any such entry is
+not cached at all, so its successful URLs are fetched again too.
+
+A definitive answer such as HTTP 404 carries no `transient` field: it is
+cached like any other extract result and never trips the breaker. One host's
 failures never block another host. Hosts are compared after normalisation
 (letter case, a trailing dot, Unicode versus punycode spellings and IPv6
 literal forms), so every spelling of one host shares its breaker.
@@ -90,6 +113,29 @@ Deep crawl starting from root URLs.
 {"action": "crawl", "urls": ["https://docs.example.com"], "depth": 3}
 ```
 
+**Failures:** the result has one entry per page that loaded. A page whose HTTP
+status is 400 or above counts as failed even when it returned HTML. A root URL
+that could not be loaded gets an error entry instead of vanishing from the
+result:
+
+```json
+{"url": "https://docs.example.com", "error": "HTTP 503", "transient": true}
+```
+
+`"transient": true` marks a failure worth retrying: no HTTP answer at all (a
+timeout or navigation error) or HTTP 429/502/503/504 or 520-524. A crawl that
+contains such an entry is not cached, so calling again crawls again. Other
+failures (HTTP 404 or 500, a `robots.txt` denial, an unsafe URL) carry no
+`transient` field and are cached like any crawl result. A linked page that
+fails transiently gets the same `"transient": true` entry, so a crawl that is
+missing a page for a transient reason is not cached either. A linked page that
+fails definitively is left out: a root that loaded but whose links all failed
+definitively returns just the root page, and that result is cached.
+`max_pages` counts loaded pages only. Crawl does not use the extract retry or
+circuit breaker, so its entries never carry `retry_after`. A cached crawl is
+reused only for the same `urls` in the same order, `depth`, `max_pages`,
+`format` and `stealth`.
+
 ---
 
 ### map
@@ -104,6 +150,23 @@ Discover site structure without extracting content.
 ```json
 {"action": "map", "urls": ["https://example.com"]}
 ```
+
+**Failures:** a root URL that could not be fetched gets an error entry instead
+of being listed as discovered, by the same rules as `crawl`:
+`"transient": true` when there was no HTTP answer at all or HTTP
+429/502/503/504 or 520-524, and no `transient` field for HTTP 404 or 500, a
+`robots.txt` denial or an unsafe URL. A linked URL whose fetch failed
+transiently gets the same `"transient": true` entry instead of being listed,
+and the links on its page are not followed. A map that contains a
+`"transient": true` entry, for a root or a linked URL, is not cached, so
+calling again maps again; a definitive root error entry is cached. A linked
+URL whose fetch failed definitively is still listed as discovered and the map
+is cached (with
+`RESPECT_ROBOTS_TXT=true`, a linked URL the browser reports as not loaded,
+such as a `robots.txt` denial, is dropped instead). `map` never uses stealth
+and returns bare URLs, so `format` and `stealth` do not change its result or
+its cache entry. A cached map is reused only for the same `urls` in the same
+order, `depth` and `max_pages`.
 
 ---
 
@@ -304,3 +367,8 @@ The `stealth` parameter enables:
 
 When `WET_CACHE=true` (default), all extraction results are cached locally:
 - extract/crawl/map: 1 day TTL
+
+The cache key keeps `urls` in the order given, so the same URLs in another
+order are fetched again: `extract` returns its results in request order, and
+the first root of a `crawl` or `map` claims the pages that several roots link
+to.

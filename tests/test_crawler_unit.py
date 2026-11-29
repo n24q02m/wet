@@ -120,7 +120,7 @@ async def test_crawl_max_pages(mock_crawler_instance):
 
 @pytest.mark.asyncio
 async def test_crawl_unsafe_url(mock_crawler_instance):
-    """Test that unsafe URLs are skipped."""
+    """Test that unsafe root URLs are reported as errors, never fetched."""
     mock_crawler_instance.arun = AsyncMock()
 
     with (
@@ -134,7 +134,9 @@ async def test_crawl_unsafe_url(mock_crawler_instance):
         result_json = await crawl(urls=["https://unsafe.com"])
 
     results = json.loads(result_json)
-    assert len(results) == 0
+    assert results == [
+        {"url": "https://unsafe.com", "error": "Security Alert: Unsafe URL blocked"}
+    ]
     mock_crawler_instance.arun.assert_not_called()
     mock_is_safe.assert_called_with("https://unsafe.com")
 
@@ -152,7 +154,9 @@ async def test_crawl_error_handling(mock_crawler_instance):
         result_json = await crawl(urls=["https://example.com"])
 
     results = json.loads(result_json)
-    assert len(results) == 0
+    assert results == [
+        {"url": "https://example.com", "error": "Crawl failed", "transient": True}
+    ]
 
 
 @pytest.mark.asyncio
@@ -249,9 +253,10 @@ async def test_crawl_content_truncation(mock_crawler_instance):
 
 @pytest.mark.asyncio
 async def test_crawl_failed_result(mock_crawler_instance):
-    """Test that failed crawl results are skipped (not added to output)."""
+    """Test that a failed root is reported as an error instead of a page."""
     mock_result = MagicMock()
     mock_result.success = False
+    mock_result.status_code = 404
     mock_result.error_message = "404 Not Found"
 
     mock_crawler_instance.arun = AsyncMock(return_value=mock_result)
@@ -264,7 +269,7 @@ async def test_crawl_failed_result(mock_crawler_instance):
         result_json = await crawl(urls=["https://example.com"], depth=0)
 
     results = json.loads(result_json)
-    assert len(results) == 0
+    assert results == [{"url": "https://example.com", "error": "404 Not Found"}]
 
 
 @pytest.mark.asyncio
