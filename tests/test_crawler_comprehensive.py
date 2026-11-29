@@ -42,13 +42,13 @@ class MockAsyncWebCrawler:
 
 @pytest.fixture(autouse=True)
 def reset_crawler_state():
-    """Reset the module-level singleton state before and after each test."""
-    crawler._crawler_instance = None
-    crawler._crawler_stealth = False
+    """Reset the module-level browser pool before and after each test."""
+    crawler._browsers.clear()
+    crawler._pool_cond = None
     crawler._browser_semaphore = None
     yield
-    crawler._crawler_instance = None
-    crawler._crawler_stealth = False
+    crawler._browsers.clear()
+    crawler._pool_cond = None
     crawler._browser_semaphore = None
 
 
@@ -575,8 +575,8 @@ async def test_get_crawler_singleton_and_recycle():
         # First call creates crawler
         c1 = await crawler._get_crawler(stealth=True)
         assert c1 is not None
-        assert crawler._crawler_instance is c1
-        assert crawler._crawler_stealth is True
+        assert crawler._browsers["default"].crawler is c1
+        assert crawler._browsers["default"].stealth is True
 
         # Second call with same stealth returns same instance
         c2 = await crawler._get_crawler(stealth=True)
@@ -585,7 +585,7 @@ async def test_get_crawler_singleton_and_recycle():
         # Call with different stealth recycles browser
         c3 = await crawler._get_crawler(stealth=False)
         assert c3 is not c1
-        assert crawler._crawler_stealth is False
+        assert crawler._browsers["default"].stealth is False
         c1.__aexit__.assert_called()
 
 
@@ -631,10 +631,10 @@ async def test_get_crawler_total_failure():
 async def test_shutdown_crawler():
     with patch("wet.sources.crawler.AsyncWebCrawler", new=MockAsyncWebCrawler):
         c = await crawler._get_crawler(stealth=True)
-        assert crawler._crawler_instance is not None
+        assert crawler._browsers
 
         await crawler.shutdown_crawler()
-        assert crawler._crawler_instance is None
+        assert not crawler._browsers
         c.__aexit__.assert_called()
 
 
@@ -644,9 +644,13 @@ async def test_shutdown_crawler_exception_handled():
     mock_crawler.__aexit__.side_effect = Exception("Shutdown error")
 
     with patch("wet.sources.crawler.AsyncWebCrawler", return_value=mock_crawler):
-        crawler._crawler_instance = mock_crawler  # type: ignore
+        crawler._browsers["default"] = crawler._LiveBrowser(
+            mock_crawler,  # type: ignore
+            False,
+            crawler._BROWSER_DATA_DIR,
+        )
         await crawler.shutdown_crawler()
-        assert crawler._crawler_instance is None
+        assert not crawler._browsers
 
 
 def test_cleanup_browser_data_dir():
@@ -687,8 +691,11 @@ async def test_get_crawler_recycle_exception():
     mock_crawler.__aexit__.side_effect = Exception("aexit failed")
     with patch("wet.sources.crawler.AsyncWebCrawler", return_value=mock_crawler):
         # We need to manually set it so recycle logic triggers
-        crawler._crawler_instance = mock_crawler  # type: ignore
-        crawler._crawler_stealth = True
+        crawler._browsers["default"] = crawler._LiveBrowser(
+            mock_crawler,  # type: ignore
+            True,
+            crawler._BROWSER_DATA_DIR,
+        )
         await crawler._get_crawler(stealth=False)
         mock_crawler.__aexit__.assert_called()
 

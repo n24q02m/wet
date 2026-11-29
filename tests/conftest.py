@@ -125,24 +125,27 @@ def sample_query():
 
 @pytest.fixture(autouse=True)
 async def _reset_crawler_singleton():
-    """Reset the crawler singleton state before and after each test.
+    """Reset the crawler pool state before and after each test.
 
     This ensures tests do not leak state between each other when the
-    singleton browser pool is involved.
+    browser pool or the scraping agents are involved. The pool condition and
+    the semaphore bind to the event loop of the test that first waits on them.
     """
     import wet.sources.crawler as crawler_mod
 
     # Reset before test
-    crawler_mod._crawler_instance = None
-    crawler_mod._crawler_stealth = False
+    crawler_mod._browsers.clear()
+    crawler_mod._pool_cond = None
     crawler_mod._browser_semaphore = None
+    crawler_mod._scraping_agents.clear()
 
     yield
 
     # Reset after test
-    crawler_mod._crawler_instance = None
-    crawler_mod._crawler_stealth = False
+    crawler_mod._browsers.clear()
+    crawler_mod._pool_cond = None
     crawler_mod._browser_semaphore = None
+    crawler_mod._scraping_agents.clear()
 
 
 @pytest.fixture(autouse=True)
