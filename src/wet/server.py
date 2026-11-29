@@ -1940,12 +1940,14 @@ async def search(  # noqa: PLR0913
             effective_version = version
 
             # Honor Cabinets project lock when project_path is supplied AND
-            # the caller did not explicitly pin a version.
+            # the caller did not explicitly pin a version. The lock is read
+            # from the caller's namespace, where docs_lock_project wrote it.
             lock_pin: str | None = None
             lock_ecosystem: str | None = None
             if project_path and not version:
+                sub = current_sub()
                 lock_entry = await asyncio.to_thread(
-                    _docs_db.get_project_context, project_path
+                    _docs_db.get_project_context, project_path, sub=sub
                 )
                 if lock_entry:
                     for locked in lock_entry.get("locked_libraries", []):
@@ -1954,7 +1956,7 @@ async def search(  # noqa: PLR0913
                             lock_ecosystem = locked.get("ecosystem")
                             break
                     await asyncio.to_thread(
-                        _docs_db.touch_project_context, project_path
+                        _docs_db.touch_project_context, project_path, sub=sub
                     )
             if lock_pin:
                 effective_version = lock_pin

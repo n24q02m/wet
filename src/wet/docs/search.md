@@ -114,7 +114,7 @@ Version-aware library docs query honoring optional topic filter, project lock (C
 - `library` (required): Library name OR `library_id` from `docs_resolve`
 - `version`: Specific version or a version range (default: `latest`). Ranges follow the library's registry grammar: npm (`^18`, `~1.2`, `1.x`, `>=1 <2`, `1.0 - 2.0`, `||`), PEP 440 and Poetry for PyPI (`>=2,<3`, `~=2.1`, `^2.1`), Cargo (`1.2`, `>=1, <2`, `1.*`) and Go module queries (`v1.2`, `>=v1.2.0`). The highest indexed version that satisfies the range answers.
 - `topic`: Section/topic filter (e.g. `useState`, `routing`)
-- `project_path`: Absolute path to project root. When set AND no explicit `version` is given, the version pinned by a prior `docs_lock_project` call is used.
+- `project_path`: Absolute path to project root. When set AND no explicit `version` is given, the version pinned by a prior `docs_lock_project` call is used. On a multi-user server only the caller's own lock applies.
 - `limit`: Max chunks (default: 10, also subject to 5000-token cap)
 
 **Example:**
