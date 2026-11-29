@@ -291,6 +291,15 @@ and install the `wet[identity]` extra. Without the extras the chain keeps
 legacy behaviour (warn-once). `STEALTHFOX_BINARY` points at a patched Firefox
 build to skip the engine download; `IDENTITY_PROFILE_DIR` (default
 `~/.wet/subs/<sub>/profiles`) keeps persistent browser profiles per namespace.
+With `auth = "multi"` each user browses as their own person: only the single
+`default` namespace uses a pinned `WET_IDENTITY_SEED` as is, every other
+namespace derives its own stable seed from the pin, and a pinned
+`IDENTITY_PROFILE_DIR` gets one subdirectory per namespace. The Crawl4AI
+browser behind `crawl`, `map` and media `list` also runs per user, with its
+profile under `~/.wet/subs/<sub>/browser-<pid>`; at most four of these browsers
+run at once, and a new user closes the least recently used idle one. While all
+four are busy a new user waits up to half of `TOOL_TIMEOUT` (60 s when it is
+`0`), then gets an error asking to try again.
 
 **Disable local fallbacks** -- opt out of the heavy in-process local fallbacks
 per capability (e.g. on a slim container that renders/searches/embeds via cloud

@@ -891,7 +891,7 @@ class TestGetCrawlerRetryOnFailure:
         import wet.sources.crawler as crawler_mod
         from wet.sources.crawler import _get_crawler
 
-        crawler_mod._crawler_instance = None
+        crawler_mod._browsers.clear()
 
         mock_crawler = MagicMock()
         mock_crawler.__aenter__ = AsyncMock(side_effect=RuntimeError("browser failed"))
