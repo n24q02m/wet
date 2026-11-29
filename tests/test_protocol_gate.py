@@ -594,6 +594,12 @@ class TestConfigOnAMultiUserServer:
 
         async with _user_session(multi_user_server, _GATE_TOKEN_B) as second:
             r = await second.call_tool("config", {"action": "status"})
+            reindex = await second.call_tool(
+                "config", {"action": "docs_reindex", "key": "python-testing"}
+            )
+        # The docs store is shared: re-indexing a library stays on the host.
+        assert reindex.is_error, parse_allow_error(reindex)
+        assert "auth=multi" in reindex.structured_content["error"]
         status = r.structured_content
         assert status["auth"]["namespace"] == "bob"
         # The server started with LOG_LEVEL=WARNING (see _server_env).

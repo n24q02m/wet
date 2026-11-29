@@ -60,6 +60,10 @@ Force re-index documentation for a library.
 {"action": "docs_reindex", "key": "fastapi"}
 ```
 
+With `auth = "multi"` the server refuses `docs_reindex`: the docs store is
+shared by every user of the server, so only the operator re-indexes a library,
+with `wet docs reindex <library>` on the host.
+
 ### warmup
 
 Run first-time setup (browser installs; SearXNG only when `WET_AUTO_SEARXNG`
@@ -74,3 +78,7 @@ check or the local model downloads).
 When a cloud cell (`[models.embed]` / `[models.rerank]`) is configured in
 `~/.wet/config.toml`, its model is validated instead of downloading local
 ONNX weights.
+
+With `auth = "multi"` the server refuses `warmup`: it installs browsers and
+downloads models for the whole host, so only the operator runs it, with
+`wet warmup` on the host.

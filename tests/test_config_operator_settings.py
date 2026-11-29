@@ -2,11 +2,14 @@
 
 The four ``config set`` keys and the search counts in ``config status``
 (``search_metrics`` and each provider's ``query_count``) belong to the whole
-process. With ``auth = "multi"`` the tool therefore refuses ``set`` and leaves
-the counts out of ``status``; the single-user modes keep both.
+process, and ``docs_reindex`` and ``warmup`` act on the whole host (the shared
+docs store, browser installs and model downloads). With ``auth = "multi"`` the
+tool therefore refuses ``set``, ``docs_reindex`` and ``warmup`` and leaves the
+counts out of ``status``; the single-user modes keep all of them, and the
+operator keeps the host CLI.
 """
 
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from structured import payload
@@ -42,6 +45,26 @@ def recorded_search(monkeypatch) -> None:
     """One search already counted in the process metrics."""
     monkeypatch.setattr(search_metrics, "_query_counts", {"duckduckgo": 1})
     monkeypatch.setattr(search_metrics, "_latency_ema", {"duckduckgo": 0.5})
+
+
+@pytest.fixture
+def indexed_library(monkeypatch) -> MagicMock:
+    """A docs store holding one indexed library, ``fastapi``."""
+    db = MagicMock()
+    db.get_library.return_value = {"id": 1, "name": "fastapi"}
+    db.get_best_version.return_value = {"id": 2}
+    monkeypatch.setattr(srv, "_docs_db", db)
+    return db
+
+
+@pytest.fixture
+def warmup(monkeypatch) -> AsyncMock:
+    """``run_warmup`` stand-in: no browser install and no model download."""
+    import wet.setup_tool as setup_tool
+
+    run = AsyncMock(return_value={"status": "ok", "steps": []})
+    monkeypatch.setattr(setup_tool, "run_warmup", run)
+    return run
 
 
 def _as_user(mode: str):
@@ -130,6 +153,87 @@ async def test_single_user_status_keeps_search_metrics(
         "query_counts": {"duckduckgo": 1},
     }
     assert status["search_providers"]["providers"]["duckduckgo"]["query_count"] == 1
+
+
+@pytest.mark.parametrize("served", ["multi", None])
+async def test_docs_reindex_is_refused_on_a_multi_user_server(
+    indexed_library: MagicMock, monkeypatch, served: str | None
+) -> None:
+    monkeypatch.setattr(srv, "_served_auth_mode", served)
+    out = payload(await srv.config("docs_reindex", key="fastapi"))
+    assert "error" in out, out
+    indexed_library.clear_version_chunks.assert_not_called()
+    indexed_library.reset_version_index.assert_not_called()
+    assert out == {"error": srv.MULTI_USER_DOCS_REINDEX_DISABLED}
+
+
+@pytest.mark.parametrize("served", ["multi", None])
+async def test_warmup_is_refused_on_a_multi_user_server(
+    warmup: AsyncMock, monkeypatch, served: str | None
+) -> None:
+    monkeypatch.setattr(srv, "_served_auth_mode", served)
+    out = payload(await srv.config("warmup"))
+    assert "error" in out, out
+    warmup.assert_not_awaited()
+    assert out == {"error": srv.MULTI_USER_WARMUP_DISABLED}
+
+
+@pytest.mark.parametrize(
+    ("action", "host_command"),
+    [("docs_reindex", "wet docs reindex"), ("warmup", "wet warmup")],
+)
+async def test_host_maintenance_is_refused_for_a_multi_user_request(
+    indexed_library: MagicMock,
+    warmup: AsyncMock,
+    monkeypatch,
+    action: str,
+    host_command: str,
+) -> None:
+    from hull_core.auth.context import reset_current_user
+
+    monkeypatch.setattr(srv, "_served_auth_mode", "no-auth")
+    token = _as_user("multi")
+    try:
+        out = payload(await srv.config(action, key="fastapi"))
+    finally:
+        reset_current_user(token)
+    assert "error" in out, out
+    indexed_library.clear_version_chunks.assert_not_called()
+    warmup.assert_not_awaited()
+    assert "auth=multi" in out["error"]
+    # The error names the host command the operator runs instead.
+    assert host_command in out["error"]
+
+
+@pytest.mark.parametrize("served", ["no-auth", "token"])
+async def test_single_user_modes_still_reindex_and_warm_up(
+    indexed_library: MagicMock, warmup: AsyncMock, monkeypatch, served: str
+) -> None:
+    monkeypatch.setattr(srv, "_served_auth_mode", served)
+    out = payload(await srv.config("docs_reindex", key="fastapi"))
+    assert out["status"] == "cleared", out
+    indexed_library.clear_version_chunks.assert_called_once_with(2)
+    indexed_library.reset_version_index.assert_called_once_with(2)
+    assert payload(await srv.config("warmup")) == {"status": "ok", "steps": []}
+    warmup.assert_awaited_once()
+
+
+def test_cli_docs_reindex_and_warmup_on_a_multi_user_host(
+    warmup: AsyncMock, monkeypatch
+) -> None:
+    """The operator still re-indexes and warms up the host with the CLI."""
+    import wet.db
+    from wet import cli
+
+    monkeypatch.setattr(srv, "_served_auth_mode", "multi")
+    db = MagicMock()
+    db.get_library.return_value = {"id": 1, "name": "fastapi"}
+    db.get_best_version.return_value = {"id": 2}
+    monkeypatch.setattr(wet.db, "DocsDB", MagicMock(return_value=db))
+    assert cli.main(["docs", "reindex", "fastapi"]) == 0
+    db.clear_version_chunks.assert_called_once_with(2)
+    assert cli.main(["warmup"]) == 0
+    warmup.assert_awaited_once()
 
 
 def test_cli_config_set_on_a_multi_user_host(monkeypatch, capsys) -> None:
