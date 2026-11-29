@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from wet.security import OutsideCallerRoots
 from wet.sources.project_lock import docs_audit, docs_status
+
+if TYPE_CHECKING:
+    from hull_core.auth.users import PathScope
 
 
 async def handle_docs_status(docs_db: Any) -> dict[str, Any]:
@@ -21,8 +25,13 @@ async def handle_docs_audit(
     project_path: str | None,
     *,
     sub: str = "default",
+    scope: PathScope | None = None,
 ) -> dict[str, Any]:
-    """Audit project manifests and lockfiles against the local docs database."""
+    """Audit project manifests and lockfiles against the local docs database.
+
+    ``scope`` is the caller on a multi-user server: only a project under its
+    allowed_roots is read.
+    """
     if not project_path:
         return {
             "error": (
@@ -33,7 +42,11 @@ async def handle_docs_audit(
     if docs_db is None:
         return {"error": "Error: Docs database not initialized"}
     try:
-        return await asyncio.to_thread(docs_audit, docs_db, Path(project_path), sub=sub)
+        return await asyncio.to_thread(
+            docs_audit, docs_db, Path(project_path), sub=sub, scope=scope
+        )
+    except OutsideCallerRoots as exc:
+        return {"error": f"Error: {exc}"}
     except FileNotFoundError as exc:
         return {"error": f"Error: project_path does not exist: {exc}"}
 

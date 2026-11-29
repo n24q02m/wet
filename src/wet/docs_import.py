@@ -696,7 +696,11 @@ def _allowed_dirs(explicit: Iterable[Path | str] | None) -> list[Path]:
 
 
 def _resolve_allowed(path: Path, allowed: list[Path]) -> Path:
-    from wet.security import _is_root_or_system_dir, _is_sensitive_path
+    from wet.security import (
+        _is_root_or_system_dir,
+        _is_sensitive_path,
+        _is_server_config_path,
+    )
 
     try:
         resolved = path.resolve(strict=True)
@@ -708,7 +712,7 @@ def _resolve_allowed(path: Path, allowed: list[Path]) -> Path:
             "path is outside the allowed import directories "
             "(set docs_import_allowed_dirs)"
         )
-    if _is_sensitive_path(resolved):
+    if _is_sensitive_path(resolved) or _is_server_config_path(resolved):
         raise SourceImportError("refusing to import from a sensitive path")
     return resolved
 
@@ -973,7 +977,7 @@ def _walk_dir(
     max_files: int,
     skipped: list[dict[str, str]],
 ) -> list[tuple[str, Path]]:
-    from wet.security import _is_sensitive_path
+    from wet.security import _is_sensitive_path, _is_server_config_path
 
     matched: list[tuple[str, Path]] = []
     scanned = 0
@@ -999,7 +1003,7 @@ def _walk_dir(
             if _is_link(full) or not _within(full, root):
                 _skip(skipped, rel, "symlink")
                 continue
-            if _is_sensitive_path(Path(rel)):
+            if _is_sensitive_path(Path(rel)) or _is_server_config_path(full):
                 _skip(skipped, rel, "sensitive")
                 continue
             matched.append((rel, full))
