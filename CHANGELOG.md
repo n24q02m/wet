@@ -2,6 +2,125 @@
 
 <!-- version list -->
 
+## v3.26.0-beta.1 (2026-12-01)
+
+### Bug Fixes
+
+- Describe the fetch chain and retry fields in the scrape-batch skill
+  ([#2013](https://github.com/n24q02m/wet/pull/2013),
+  [`6f0a0ac`](https://github.com/n24q02m/wet/commit/6f0a0acddcce20f29380bb0f959957914c8fcb30))
+
+- Document the supported Python range ([#2005](https://github.com/n24q02m/wet/pull/2005),
+  [`ead717e`](https://github.com/n24q02m/wet/commit/ead717e99c8617e8a1dfd815c09e9ce31d119002))
+
+- Enforce allowed_roots on caller paths in multi mode
+  ([#2015](https://github.com/n24q02m/wet/pull/2015),
+  [`28538eb`](https://github.com/n24q02m/wet/commit/28538eb5a354e2a76267fa29295a910f640d2e8a))
+
+- Gate docs imports on the auth mode the server started with
+  ([#2007](https://github.com/n24q02m/wet/pull/2007),
+  [`1f65b56`](https://github.com/n24q02m/wet/commit/1f65b56967ece9b7c15ffb33588fbfd3ceb9b014))
+
+- Give each user their own browser profile in multi-user mode
+  ([#2012](https://github.com/n24q02m/wet/pull/2012),
+  [`affcb5a`](https://github.com/n24q02m/wet/commit/affcb5a4060977d040f661f6a5cc687782f8d83f))
+
+- Isolate media download directory per caller in multi mode
+  ([#2017](https://github.com/n24q02m/wet/pull/2017),
+  [`4c92475`](https://github.com/n24q02m/wet/commit/4c92475ff742517709139c0b9328cb3c686f8152))
+
+- Keep cache rows written before the URL-order key from matching
+  ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Keep runtime settings and host maintenance operator-only on a multi-user server
+  ([#2011](https://github.com/n24q02m/wet/pull/2011),
+  [`4033ea7`](https://github.com/n24q02m/wet/commit/4033ea74bb4efbd4b70cbbe43e9594efcc8cc556))
+
+- Keep the lifespan tests off the real first-run setup
+  ([#2005](https://github.com/n24q02m/wet/pull/2005),
+  [`ead717e`](https://github.com/n24q02m/wet/commit/ead717e99c8617e8a1dfd815c09e9ce31d119002))
+
+- Keep the shared wet.server module in the serverinfo version test
+  ([#2004](https://github.com/n24q02m/wet/pull/2004),
+  [`2e3e817`](https://github.com/n24q02m/wet/commit/2e3e8175862e1ba3b0d64c07adb0b2fa20bcce56))
+
+- Make the extract breaker probe exclusive and bound job steering
+  ([#2000](https://github.com/n24q02m/wet/pull/2000),
+  [`e8a2d7f`](https://github.com/n24q02m/wet/commit/e8a2d7f1c52a235b552ca6fd59de44f3101cd579))
+
+- Read the caller's own project lock in docs_query
+  ([#2016](https://github.com/n24q02m/wet/pull/2016),
+  [`7fd300c`](https://github.com/n24q02m/wet/commit/7fd300ce4390669676fec8319d040ad360947e62))
+
+- Refuse docs imports run as tasks on a multi-user server
+  ([#2007](https://github.com/n24q02m/wet/pull/2007),
+  [`1f65b56`](https://github.com/n24q02m/wet/commit/1f65b56967ece9b7c15ffb33588fbfd3ceb9b014))
+
+- Report crawl roots that failed to load and classify transient failures of the fallback extract
+  legs ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Report map links that failed transiently and key the cache on URL order
+  ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Report partial crawls and failed map roots instead of caching them
+  ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Run background tasks as the caller on a multi-user server
+  ([#2010](https://github.com/n24q02m/wet/pull/2010),
+  [`df714bd`](https://github.com/n24q02m/wet/commit/df714bda17c874e498de163d544146c6752511fc))
+
+- Run each CI leg on its matrix Python ([#2005](https://github.com/n24q02m/wet/pull/2005),
+  [`ead717e`](https://github.com/n24q02m/wet/commit/ead717e99c8617e8a1dfd815c09e9ce31d119002))
+
+- Seed the crawl old-row test with the key shape releases wrote
+  ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Stop caching extract results that failed on a transient error
+  ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Stop caching failed extract and crawl fetches as good answers
+  ([#2009](https://github.com/n24q02m/wet/pull/2009),
+  [`0bd730a`](https://github.com/n24q02m/wet/commit/0bd730a5517bc6c8b2b8504dc2e744c220658ec0))
+
+- Stop the whole git process tree when a docs clone hits its limit
+  ([#2007](https://github.com/n24q02m/wet/pull/2007),
+  [`1f65b56`](https://github.com/n24q02m/wet/commit/1f65b56967ece9b7c15ffb33588fbfd3ceb9b014))
+
+- **deps**: Lock file maintenance ([#2003](https://github.com/n24q02m/wet/pull/2003),
+  [`958c49d`](https://github.com/n24q02m/wet/commit/958c49d7bb492dc7087e787930402828f2c93119))
+
+- **deps**: Update astral-sh/setup-uv action to v10.4.0
+  ([#2002](https://github.com/n24q02m/wet/pull/2002),
+  [`e8d0b28`](https://github.com/n24q02m/wet/commit/e8d0b2880d74c9acf5a09fcfff45dd2419ef3784))
+
+- **deps**: Update patch dependencies ([#2001](https://github.com/n24q02m/wet/pull/2001),
+  [`1e25352`](https://github.com/n24q02m/wet/commit/1e2535211d4849e0d75a079f48048e6f2b65a9d6))
+
+### Features
+
+- Classify search intent, plan multi-step searches, cache in two tiers with per-intent TTL and
+  handle Vietnamese queries ([#2006](https://github.com/n24q02m/wet/pull/2006),
+  [`c703c4b`](https://github.com/n24q02m/wet/commit/c703c4b9cebca46f0260a91d55542a968fbbb61a))
+
+- Import docs sources, resolve version ranges, verify tool manifest
+  ([#2007](https://github.com/n24q02m/wet/pull/2007),
+  [`1f65b56`](https://github.com/n24q02m/wet/commit/1f65b56967ece9b7c15ffb33588fbfd3ceb9b014))
+
+- Pin hull 0.13 and require a SHA-256 digest manifest for the bundled skills
+  ([#2008](https://github.com/n24q02m/wet/pull/2008),
+  [`9c7f116`](https://github.com/n24q02m/wet/commit/9c7f1166aac56f62f1577b926f32e19cd8303650))
+
+- Retry extract fetches with a per-host circuit breaker and steer running research jobs
+  ([#2000](https://github.com/n24q02m/wet/pull/2000),
+  [`e8a2d7f`](https://github.com/n24q02m/wet/commit/e8a2d7f1c52a235b552ca6fd59de44f3101cd579))
+
+
 ## v3.25.0 (2026-11-27)
 
 ### Bug Fixes
