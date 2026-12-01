@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v3.26.0 (2026-12-01)
+
+### Bug Fixes
+
+- Pin stable n24q02m-hull 0.13.0 before W12 stable release
+  ([#2021](https://github.com/n24q02m/wet/pull/2021),
+  [`ab900cf`](https://github.com/n24q02m/wet/commit/ab900cf5b12ba8ead2319cbc9d6fb8753059f565))
+
+
 ## v3.26.0-beta.1 (2026-12-01)
 
 ### Bug Fixes
