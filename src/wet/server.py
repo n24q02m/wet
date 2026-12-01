@@ -71,6 +71,8 @@ from wet.sources.crawler import (
 from wet.transport_check import is_uvx_tool_venv, uvx_searxng_blocked_error
 
 if TYPE_CHECKING:
+    from hull_core.auth.context import AuthContext
+
     from wet.sources.search_strategies import PlanStep
 
 # Configure logging
@@ -104,6 +106,28 @@ _effective_bind: tuple[str, int] | None = None
 # The auth mode this process serves with, recorded when it starts serving
 # (:func:`build_http_app`, :func:`run_stdio`). None until then.
 _served_auth_mode: str | None = None
+
+
+def _caller_path_scope() -> "AuthContext | None":
+    """The caller whose allowed_roots bound a local path, or None.
+
+    On a multi-user server each user reaches only the roots users.toml grants
+    them. The served mode decides as well as the request identity: a tool run
+    as a background task may not see the caller's identity, and then gets no
+    roots at all. No-auth, token and in-process calls have one trusted caller,
+    so None keeps their working dir + temp dir default.
+    """
+    from dataclasses import replace
+
+    from hull_core.auth.context import current_user
+
+    user = current_user()
+    if user.mode == "multi":
+        return user
+    if _served_auth_mode == "multi":
+        return replace(user, allowed_roots=())
+    return None
+
 
 # Strong references to fire-and-forget background tasks. asyncio keeps only a
 # WEAK reference to a running task, so a task whose handle is discarded can be
@@ -2002,12 +2026,18 @@ async def search(  # noqa: PLR0913
                 }
             if not _docs_db:
                 return {"error": "Error: Docs database not initialized"}
+            from wet.security import OutsideCallerRoots
             from wet.sources.project_lock import lock_project
 
             try:
                 lock = await asyncio.to_thread(
-                    lock_project, _docs_db, Path(project_path)
+                    lock_project,
+                    _docs_db,
+                    Path(project_path),
+                    scope=_caller_path_scope(),
                 )
+            except OutsideCallerRoots as exc:
+                return {"error": f"Error: {exc}"}
             except FileNotFoundError as exc:
                 return {"error": f"Error: project_path does not exist: {exc}"}
             return lock
@@ -2020,6 +2050,7 @@ async def search(  # noqa: PLR0913
                 docs_db=_docs_db,
                 project_path=project_path,
                 sub=current_sub(),
+                scope=_caller_path_scope(),
             )
             return meta or {"error": f"Error: Unhandled search meta action '{action}'."}
 
@@ -2309,7 +2340,7 @@ async def extract(  # noqa: PLR0913
 
             return _payload(
                 await _with_timeout(
-                    convert_local_files(paths=paths),
+                    convert_local_files(paths=paths, scope=_caller_path_scope()),
                     "convert",
                 )
             )

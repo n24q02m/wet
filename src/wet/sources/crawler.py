@@ -24,7 +24,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -53,6 +53,9 @@ from wet.sources.resilience import (
     observe_fetches,
     request_with_retry,
 )
+
+if TYPE_CHECKING:
+    from hull_core.auth.users import PathScope
 
 # Document extensions that markitdown handles better than Crawl4AI
 _DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".pptx", ".xlsx", ".doc", ".ppt", ".xls"}
@@ -1380,11 +1383,16 @@ async def batch_extract(
 # ---------------------------------------------------------------------------
 
 
-async def convert_local_files(paths: list[str]) -> str:
+async def convert_local_files(
+    paths: list[str], *, scope: "PathScope | None" = None
+) -> str:
     """Convert local files to Markdown via markitdown.
 
     Args:
         paths: List of absolute file paths (max 10).
+        scope: The caller on a multi-user server: only files under its
+            allowed_roots are read. None (no-auth, token, in-process) keeps
+            the working dir + temp dir default.
 
     Returns:
         JSON array of {path, content, title} or {path, error}.
@@ -1401,6 +1409,10 @@ async def convert_local_files(paths: list[str]) -> str:
             for d in _settings.convert_allowed_dirs.split(",")
             if d.strip()
         ]
+    elif scope is not None:
+        # On a multi-user server the working dir and temp dir are the host's,
+        # shared by every user: the caller's allowed_roots replace them.
+        allowed_dirs = None
     else:
         # Default to the server's working directory (the workspace the host
         # launched it in) and the platform temp directory. The whole home
@@ -1421,6 +1433,7 @@ async def convert_local_files(paths: list[str]) -> str:
             path_str,
             allowed_dirs=allowed_dirs,
             max_size=_settings.convert_max_file_size,
+            scope=scope,
         )
         if safe_path is None:
             results.append({"path": path_str, "error": f"Path rejected: {path_str}"})

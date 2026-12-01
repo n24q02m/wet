@@ -142,6 +142,8 @@ Detect project manifests and all 12 ecosystem lockfiles at `project_path` (`pypr
 
 **Returns:** Lock summary with `project_path`, `locked_libraries` (each `{id, name, version, ecosystem, indexed, resolved_version, resolution}`), `total`, `indexed`. A manifest pin may be a range (`^18.2.0`, `>=2,<3`); for indexed libraries it is resolved with the manifest's grammar (npm, PyPI, Cargo or Go) and `resolved_version` names the highest indexed version that satisfies it (`null` when none does).
 
+**Multi-user server (`auth = "multi"`):** `project_path` and every manifest read there must resolve under one of the caller's `allowed_roots` in `users.toml`, after symlinks are followed. Otherwise the call returns `Error: project_path is outside the allowed roots for this user`, whether or not the path exists. The same rule applies to `docs_audit`. A user with no `allowed_roots` can use neither action.
+
 ---
 
 ### Importing docs (separate tool)
@@ -162,7 +164,7 @@ Inspect the local `docs.db` index summary (total libraries, version counts by st
 ---
 
 ### docs_audit
-Audit all detected project manifests and lockfiles at `project_path` against local indexed documentation coverage (`indexed`, `missing`, `stale`).
+Audit all detected project manifests and lockfiles at `project_path` against local indexed documentation coverage (`indexed`, `missing`, `stale`). On a multi-user server `project_path` must sit under the caller's `allowed_roots`, as for `docs_lock_project`.
 
 **Parameters:**
 - `project_path` (required): Absolute path to project root.

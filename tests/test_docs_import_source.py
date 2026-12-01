@@ -317,6 +317,28 @@ async def test_dir_import_limits(db: DocsDB, area: Path) -> None:
         await import_docs_source(db, str(tree), max_total_bytes=40)
 
 
+async def test_dir_import_skips_the_servers_config_by_location(
+    db: DocsDB, area: Path, monkeypatch
+) -> None:
+    """A custom N24Q02M_HOME inside the import area: the server's own config
+    is skipped and its dir refused, while a docs tree's config.toml imports."""
+    state = area / "state"
+    monkeypatch.setenv("N24Q02M_HOME", str(state))
+    _write(state / "wet" / "config.toml", "[server]\nauth = 'no-auth'\n")
+    _write(area / "site" / "config.toml", 'title = "Handbook site"\n')
+    _write(area / "site" / "index.md", "# Home\n\nwelcome page body\n")
+
+    result = await import_docs_source(
+        db, str(area), library="site", include=["*.md", "*.toml"]
+    )
+
+    skipped = {item["path"]: item["reason"] for item in result["skipped"]}
+    assert skipped == {"state/wet/config.toml": "sensitive"}
+    assert result["documents"] == 2
+    with pytest.raises(SourceImportError, match="sensitive"):
+        await import_docs_source(db, str(state / "wet"), source_type="dir")
+
+
 async def test_dir_import_rejects_traversal_and_outside_paths(
     db: DocsDB, area: Path, tmp_path: Path
 ) -> None:

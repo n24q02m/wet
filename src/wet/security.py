@@ -8,6 +8,7 @@ backward compatibility and adds MCP-specific helpers:
 - ``mark_external_payload`` — envelope markers for structured content
 - ``build_external_tool_result`` — both of the above, per tool call
 - ``is_safe_local_path`` — local file access validation
+- ``caller_may_read`` — a caller's allowed_roots on a multi-user server
 """
 
 import json
@@ -25,6 +26,7 @@ from typing import Any
 # per-client factory inside ``safe_httpx_client``).
 # Note: web-core uses stdlib ``logging``, not loguru.
 # ---------------------------------------------------------------------------
+from hull_core.auth.users import PathScope, ensure_path_allowed
 from hull_web.http.client import (  # noqa: F401
     is_safe_url,
     safe_httpx_client,
@@ -365,6 +367,8 @@ _SENSITIVE_FILES = frozenset(
         ".zsh_history",
         "credentials.json",
         "token.json",
+        # Server config: users.toml holds token hashes and allowed_roots.
+        "users.toml",
     }
 )
 _SENSITIVE_DIRS = frozenset(
@@ -382,6 +386,9 @@ _SENSITIVE_DIRS = frozenset(
         ".git",
         ".docker",
         ".private",
+        # Data roots of the server stack (instance config, per-user stores).
+        ".n24q02m",
+        ".hull",
     }
 )
 
@@ -401,10 +408,77 @@ def _is_sensitive_path(p: Path) -> bool:
     return False
 
 
+def _server_config_locations() -> list[Path]:
+    """This server's own config files and dirs, resolved where they live now.
+
+    - wet's data root: config.toml of every profile (``wet_config_dir()`` is
+      the root or ``profiles/<name>`` under it) and the per-user stores.
+      ``N24Q02M_HOME`` and ``N24Q02M_USE_XDG`` move it.
+    - hull's config dir.
+    - ``[server] users_file``, which may sit anywhere under any name.
+    - the credential database with its SQLite sidecars (``WET_HULL_DB``).
+    """
+    from hull_core.config.settings import default_config_dir
+    from hull_core.storage import data_dir
+
+    from wet.keypool import credential_db_path
+    from wet.runtime import hull_settings
+
+    store = credential_db_path()
+    locations = [
+        data_dir("wet"),
+        default_config_dir(),
+        *(store.with_name(store.name + suffix) for suffix in ("", "-wal", "-shm")),
+    ]
+    users_file = hull_settings().server.users_file
+    if users_file is not None:
+        locations.append(users_file)
+    return [location.resolve() for location in locations]
+
+
+def _is_server_config_path(p: Path) -> bool:
+    """Whether the resolved path ``p`` is, or lies under, the server's config.
+
+    These files are judged by where they are, not by name, so an unrelated
+    config.toml still converts. When config.toml cannot be read, the
+    configured users_file cannot be known, so every path counts as config.
+    """
+    try:
+        locations = _server_config_locations()
+    except ValueError:
+        logger.warning("Server config is unreadable; refusing local paths")
+        return True
+    return any(p == location or p.is_relative_to(location) for location in locations)
+
+
+class OutsideCallerRoots(PermissionError):
+    """A caller's path resolves outside the allowed_roots granted to them."""
+
+
+def caller_may_read(scope: PathScope | None, path: Path) -> bool:
+    """Whether ``path`` resolves under one of the caller's allowed_roots.
+
+    ``scope`` is the caller on a multi-user server. None means no per-caller
+    roots apply (no-auth, token and in-process calls have one trusted
+    caller), so every path passes and the other checks decide. A scope with
+    no roots grants nothing. The path is resolved first: a symlink that leads
+    out of a root is judged by where it leads.
+    """
+    if scope is None:
+        return True
+    try:
+        ensure_path_allowed(scope, path)
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
 def is_safe_local_path(
     path_str: str,
     allowed_dirs: list[Path] | None = None,
     max_size: int = _DEFAULT_MAX_FILE_SIZE,
+    *,
+    scope: PathScope | None = None,
 ) -> Path | None:
     """Validate a local file path for safe access.
 
@@ -415,7 +489,9 @@ def is_safe_local_path(
     2. Resolve symlinks and canonicalize
     3. Verify it's a regular file
     4. Check against allowed directories (filtering root/system prefixes)
-    5. Check against known sensitive path names
+       and, on a multi-user server, the caller's allowed_roots (``scope``)
+    5. Check against known sensitive path names and the server's own
+       config locations
     6. Check file size
     """
     # 1. Reject traversal patterns before resolution (platform-aware)
@@ -445,8 +521,12 @@ def is_safe_local_path(
             logger.warning(f"Blocked path outside allowed dirs: {p}")
             return None
 
+    if not caller_may_read(scope, p):
+        logger.warning(f"Blocked path outside the caller's allowed roots: {p}")
+        return None
+
     # 5. Check against known sensitive files (defense in depth)
-    if _is_sensitive_path(p):
+    if _is_sensitive_path(p) or _is_server_config_path(p):
         logger.warning(f"Blocked path as sensitive: {p}")
         return None
 

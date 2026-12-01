@@ -181,7 +181,9 @@ Convert local files to Markdown. Supports: PDF, DOCX, PPTX, XLSX, CSV, JSON, XML
 {"action": "convert", "paths": ["/home/user/report.pdf", "/home/user/data.xlsx"]}
 ```
 
-**Security:** Paths are validated against traversal attacks, symlink escapes, and directory allowlist (default: the server working directory and the temp directory; set `CONVERT_ALLOWED_DIRS` to a comma-separated list of absolute paths to change it). Max file size: 100MB (configurable via `CONVERT_MAX_FILE_SIZE`).
+**Security:** Paths are validated against traversal attacks, symlink escapes, and directory allowlist (default: the server working directory and the temp directory; set `CONVERT_ALLOWED_DIRS` to a comma-separated list of absolute paths to change it). Max file size: 100MB (configurable via `CONVERT_MAX_FILE_SIZE`). Server config and data are never converted: any `users.toml`, anything under `.n24q02m/`, `.hull/` or `.wet/`, and, wherever they are configured to live, the wet data dir (with each profile's `config.toml`), `[server] users_file` and the credential database. A `config.toml` that belongs to another program converts like any other file.
+
+**Multi-user server (`auth = "multi"`):** a path must resolve under one of the caller's `allowed_roots` in `users.toml`, after symlinks are followed. These roots replace the working directory and temp directory default; `CONVERT_ALLOWED_DIRS`, when set, still applies on top. A user with no `allowed_roots` cannot convert any file.
 
 ---
 

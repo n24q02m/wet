@@ -13,9 +13,12 @@ import json
 import re
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
+
+if TYPE_CHECKING:
+    from hull_core.auth.users import PathScope
 
 # pyproject.toml ---------------------------------------------------------
 
@@ -410,10 +413,16 @@ def docs_status(db: Any) -> dict[str, Any]:
     return db.docs_status_summary()
 
 
-def docs_audit(db: Any, project_path: Path, *, sub: str = "default") -> dict[str, Any]:
+def docs_audit(
+    db: Any,
+    project_path: Path,
+    *,
+    sub: str = "default",
+    scope: PathScope | None = None,
+) -> dict[str, Any]:
     """Audit a project's detected dependencies against the local docs database."""
     project_path = project_path.expanduser().resolve()
-    detected = detect_manifests(project_path)
+    detected = detect_manifests(project_path, scope=scope)
     context = db.get_project_context(str(project_path), sub=sub)
     locked_ids = {
         str(item.get("name") or item.get("id") or "").lower()
@@ -461,7 +470,9 @@ def docs_audit(db: Any, project_path: Path, *, sub: str = "default") -> dict[str
     }
 
 
-def detect_manifests(project_path: Path) -> list[dict]:
+def detect_manifests(
+    project_path: Path, *, scope: PathScope | None = None
+) -> list[dict]:
     """Walk known manifests at ``project_path`` (top level only) and return
     a deduplicated flat list of ``{"id", "version", "ecosystem"}`` entries.
 
@@ -469,14 +480,31 @@ def detect_manifests(project_path: Path) -> list[dict]:
     pyproject.toml and package.json) keep both lists merged because
     library IDs are ecosystem-namespaced in real usage (``react`` is npm,
     ``fastapi`` is PyPI — no collision).
+
+    ``scope`` is the caller on a multi-user server: the project and every
+    manifest read must resolve under its allowed_roots, otherwise
+    :class:`~wet.security.OutsideCallerRoots` is raised. Both are checked
+    before anything is read, so a refused path gets the same reply whether
+    or not it exists.
     """
+    from wet.security import OutsideCallerRoots, caller_may_read
+
+    refused = OutsideCallerRoots(
+        "project_path is outside the allowed roots for this user"
+    )
     project_path = project_path.expanduser().resolve()
+    if not caller_may_read(scope, project_path):
+        raise refused
     if not project_path.is_dir():
         raise FileNotFoundError(f"Not a directory: {project_path}")
 
     out: list[dict] = []
     for manifest_name, parser in _MANIFESTS:
         path = project_path / manifest_name
+        # A manifest symlinked out of the roots is refused before
+        # ``exists()`` follows the link.
+        if not caller_may_read(scope, path):
+            raise refused
         if path.exists():
             ecosystem = _MANIFEST_ECOSYSTEMS[manifest_name]
             out.extend({**entry, "ecosystem": ecosystem} for entry in parser(path))
@@ -490,7 +518,9 @@ def detect_manifests(project_path: Path) -> list[dict]:
     return list(seen.values())
 
 
-def lock_project(db: Any, project_path: Path) -> dict:
+def lock_project(
+    db: Any, project_path: Path, *, scope: PathScope | None = None
+) -> dict:
     """Detect manifests at ``project_path``, persist the lock, return summary.
 
     Each detected manifest entry is matched against the libraries table by
@@ -502,9 +532,11 @@ def lock_project(db: Any, project_path: Path) -> dict:
     against the indexed versions with the manifest's range grammar:
     ``resolved_version`` is the highest satisfying version (``None`` when
     none matches) and ``resolution`` is the outcome reason.
+
+    ``scope`` bounds the paths read, as in :func:`detect_manifests`.
     """
     project_path = project_path.expanduser().resolve()
-    detected = detect_manifests(project_path)
+    detected = detect_manifests(project_path, scope=scope)
 
     enriched: list[dict] = []
     for entry in detected:

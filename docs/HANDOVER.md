@@ -144,6 +144,20 @@ Every provider credential wet resolves goes through hull's shared pool
 `~/.wet/users.toml`, `wet users path`). Data is namespaced per sub
 (`~/.wet/subs/<sub>/`).
 
+Local paths a caller passes (`extract(action="convert")`,
+`search(action="docs_lock_project")`, `search(action="docs_audit")`) must
+resolve under that user's `allowed_roots`, after symlinks are followed. The
+roots replace the working directory and temp dir default; `CONVERT_ALLOWED_DIRS`,
+when set, still caps `convert`. A call that reaches the server without a
+request identity gets no roots at all.
+
+**Upgrade note:** on a multi-user server, give every user who uses these
+actions an `allowed_roots` list in `users.toml`, for example
+`allowed_roots = ["/data/alice"]`. A user without one gets
+`Path rejected` from `convert` and
+`Error: project_path is outside the allowed roots for this user` from the two
+docs actions.
+
 ## Data and safety invariants
 
 - `no-auth` refuses non-loopback binds — the server is localhost-only until
