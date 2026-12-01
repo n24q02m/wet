@@ -36,7 +36,7 @@ Use this when you need to inspect the actual file content (e.g., sending an imag
 
 **Parameters:**
 - `media_urls` (required): List of media URLs to download
-- `output_dir`: Output directory (default: ~/.wet/downloads)
+- `output_dir`: Output directory (default: ~/.wet/downloads; in `auth = "multi"` mode, isolated per caller under `<data_dir>/subs/<namespace>/downloads`)
 
 **Example:**
 ```json
