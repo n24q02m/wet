@@ -51,6 +51,7 @@ from wet.runtime import (
     DEFAULT_EMBEDDING_DIMS,
     current_sub,
     model_cell,
+    sub_root,
 )
 from wet.searxng_runner import ensure_searxng, stop_searxng
 from wet.security import UNTRUSTED_SOURCE, build_external_tool_result
@@ -127,6 +128,24 @@ def _caller_path_scope() -> "AuthContext | None":
     if _served_auth_mode == "multi":
         return replace(user, allowed_roots=())
     return None
+
+
+def _download_root_for_caller() -> Path | None:
+    """Resolve the allowed media download root for the current caller.
+
+    On a multi-user server each authenticated caller is isolated under
+    ``<sub_root(namespace)>/downloads``. A call reaching a multi-user server
+    without a multi-mode identity fails closed (returns ``None``). Single-user
+    modes (no-auth, token, in-process) keep ``settings.download_dir``.
+    """
+    from hull_core.auth.context import current_user
+
+    user = current_user()
+    if user.mode == "multi":
+        return (sub_root(user.namespace) / "downloads").resolve()
+    if _served_auth_mode == "multi":
+        return None
+    return Path(settings.download_dir).expanduser().resolve()
 
 
 # Strong references to fire-and-forget background tasks. asyncio keeps only a
@@ -2616,11 +2635,21 @@ async def media(  # noqa: PLR0913
                     "error": 'Error: media_urls is required for download action. Example: media(action="download", media_urls=["https://example.com/image.jpg"]). Use media(action="list", url="...") first to discover media URLs.'
                 }
 
-            # Security: validate output_dir is within the configured
-            # download directory to prevent arbitrary file writes.
-            resolved_download_dir = Path(settings.download_dir).expanduser().resolve()
+            # Security: validate output_dir is within the caller's allowed
+            # download directory to prevent arbitrary file writes and
+            # cross-user collisions in multi-user mode.
+            resolved_download_dir = _download_root_for_caller()
+            if resolved_download_dir is None:
+                return {
+                    "error": (
+                        "Error: Security Alert — media download on a multi-user "
+                        "server requires an authenticated caller"
+                    )
+                }
             target_dir = (
-                Path(output_dir or settings.download_dir).expanduser().resolve()
+                Path(output_dir).expanduser().resolve()
+                if output_dir
+                else resolved_download_dir
             )
             if not target_dir.is_relative_to(resolved_download_dir):
                 return {
