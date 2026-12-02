@@ -28,9 +28,7 @@ on:
           - refresh-tier1
           - canary-drill
 
-permissions:
-  contents: read
-  pull-requests: write
+permissions: {}
 
 # A newer run on the same ref supersedes the older one, except a benchmark
 # run: it spends provider credit, so a second benchmark dispatch queues
@@ -63,6 +61,7 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
@@ -120,9 +119,12 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -132,8 +134,14 @@ jobs:
         with:
           python-version: "${{ matrix.python-version }}"
 
+      - name: Set up Socket Firewall
+        uses: SocketDev/action@ba6de6cc0565af1f42295590380973573297e31f # v1.3.2
+        with:
+          mode: firewall
+
       - name: Install dependencies
-        run: uv sync --group dev
+        shell: bash
+        run: sfw uv sync --group dev
 
       - name: Validate immutable benchmark contract fixtures
         run: uv run --no-sync python tests/search_quality/run_contract.py validate-fixtures
@@ -168,6 +176,7 @@ jobs:
     if: always() && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Check lint-and-test matrix result
         if: needs.lint-and-test.result != 'success'
@@ -186,9 +195,12 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
@@ -203,14 +215,19 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify CLAUDE.md and AGENTS.md are body-identical
         run: bash .pre-commit-hooks/sync-claude-agents.sh
@@ -220,15 +237,20 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
 
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Dependency Review
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
@@ -236,10 +258,79 @@ jobs:
           fail-on-severity: moderate
           comment-summary-in-pr: always
 
+  osv-scan:
+    name: OSV Dependency Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+          disable-telemetry: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Scan dependencies with OSV-Scanner
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        with:
+          scan-args: |-
+            --recursive
+            ./
+
+  scorecard:
+    name: OpenSSF Scorecard
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+          disable-telemetry: true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Keep publish_results: false inside two-file ci.yml because api.scorecard.dev
+      # rejects workflows carrying other id-token: write jobs (Codecov);
+      # SARIF upload to Code Scanning + artifact preserve all checks.
+      - name: Run OpenSSF Scorecard
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: false
+
+      - name: Upload Scorecard SARIF
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload Scorecard to Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: results.sarif
+
   refresh-tier1:
     name: Refresh Tier 1 docs index
     if: github.event_name == 'workflow_dispatch' && (inputs.job == 'refresh-tier1' || inputs.job == 'canary-drill')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     # Sized from measurement, not from the 6-hour default. The twelve green
     # runs before #1590 finished in 2-7 minutes, but they were green because
     # the ingest pipeline discarded every page, so they measure setup and
@@ -257,6 +348,7 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: Fail on purpose for a canary drill
         # report-canary-failure runs only after this job fails on main, so a
@@ -269,6 +361,8 @@ jobs:
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -278,8 +372,13 @@ jobs:
         with:
           python-version: "3.14"
 
+      - name: Set up Socket Firewall
+        uses: SocketDev/action@ba6de6cc0565af1f42295590380973573297e31f # v1.3.2
+        with:
+          mode: firewall
+
       - name: Install dependencies
-        run: uv sync --group dev
+        run: sfw uv sync --group dev
 
       - name: Install chromium headless shell
         # The canary crawls through the production strategy chain
@@ -301,10 +400,10 @@ jobs:
         # download. --with-deps pulls the matching system libraries so this
         # does not become a second silent missing-binary failure the first
         # time the runner image drops one.
-        run: uv run playwright install --with-deps chromium-headless-shell
+        run: sfw uv run --no-sync playwright install --with-deps chromium-headless-shell
 
       - name: Build Tier 1 index
-        run: uv run python scripts/build_tier1_index.py
+        run: uv run --no-sync python scripts/build_tier1_index.py
 
       - name: Upload metrics artifact
         # Covers the build step exiting non-zero, and -- now that the job has
@@ -351,6 +450,7 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: File or update the canary failure issue
         env:
@@ -482,6 +582,7 @@ jobs:
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           egress-policy: audit
+          disable-telemetry: true
 
       - name: Pin browser path outside the checkout
         # The benchmark server runs under an isolated HOME, so patchright cannot
@@ -499,6 +600,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -508,14 +610,19 @@ jobs:
         with:
           python-version: "3.14"
 
+      - name: Set up Socket Firewall
+        uses: SocketDev/action@ba6de6cc0565af1f42295590380973573297e31f # v1.3.2
+        with:
+          mode: firewall
+
       - name: Install dependencies
-        run: uv sync --group dev
+        run: sfw uv sync --group dev
 
       - name: Install headless browser binaries
         # The extract suite's `headless` fallback (patchright/chromium) is
         # exercised by anti-bot fixture URLs; browser binaries are not part
         # of `uv sync` and must be fetched once per job.
-        run: uv run python -m patchright install chromium
+        run: uv run --no-sync python -m patchright install chromium
 
       - name: Require a clean checkout before spending
         # The gate rejects artifacts whose provenance records a dirty tree.
@@ -582,7 +689,7 @@ jobs:
           }
 
       - name: Validate immutable fixtures
-        run: uv run python tests/search_quality/run_contract.py validate-fixtures
+        run: uv run --no-sync python tests/search_quality/run_contract.py validate-fixtures
 
       - name: Execute live MCP benchmark
         env:
@@ -590,7 +697,7 @@ jobs:
           # The in-run spend guard enforces the same cap as the pre-flight
           # (blank -> the same 5 USD default) against this run's own spend.
           OPENROUTER_SPEND_CAP_USD: ${{ vars.OPENROUTER_SPEND_CAP_USD }}
-        run: uv run python tests/search_quality/run_contract.py run --output "${BENCHMARK_ARTIFACT}"
+        run: uv run --no-sync python tests/search_quality/run_contract.py run --output "${BENCHMARK_ARTIFACT}"
 
       - name: Upload exact-SHA benchmark artifact
         # Runs before the gate (and unconditionally) so a failed gate still
@@ -611,4 +718,4 @@ jobs:
         env:
           BENCHMARK_ARTIFACT: ${{ runner.temp }}/wet-benchmark-contract.json
           GIT_SHA: ${{ github.sha }}
-        run: uv run python tests/search_quality/run_contract.py gate --artifact "${BENCHMARK_ARTIFACT}" --expected-commit "${GIT_SHA}"
+        run: uv run --no-sync python tests/search_quality/run_contract.py gate --artifact "${BENCHMARK_ARTIFACT}" --expected-commit "${GIT_SHA}"
