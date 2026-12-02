@@ -387,4 +387,6 @@ def test_benchmark_workflow_keeps_checkout_clean_before_spending():
     clean_check = benchmark.index("name: Require a clean checkout before spending")
     assert 'dirty="$(git status --porcelain)"' in benchmark[clean_check:]
     assert clean_check < benchmark.index("name: Pre-flight provider spend gate")
-    assert clean_check > benchmark.index("run: uv run python -m patchright install")
+    assert clean_check > benchmark.index(
+        "run: uv run --no-sync python -m patchright install"
+    )
