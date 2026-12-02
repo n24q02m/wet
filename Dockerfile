@@ -9,7 +9,7 @@
 # 3.13.13). The astral-sh/uv image still pins an older base that does not
 # satisfy requires-python = "==3.13.*" for web-core 1.3.5, so the uv binary is
 # copied into this image instead of building FROM it.
-FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 COPY --from=ghcr.io/astral-sh/uv:latest@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb /uv /uvx /usr/local/bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
