@@ -582,11 +582,15 @@ async def test_get_crawler_singleton_and_recycle():
         c2 = await crawler._get_crawler(stealth=True)
         assert c2 is c1
 
-        # Call with different stealth recycles browser
+        await crawler._release_crawler(c1)
+        await crawler._release_crawler(c2)
+
+        # Call with different stealth recycles browser once leases drop
         c3 = await crawler._get_crawler(stealth=False)
         assert c3 is not c1
         assert crawler._browsers["default"].stealth is False
         c1.__aexit__.assert_called()
+        await crawler._release_crawler(c3)
 
 
 @pytest.mark.asyncio

@@ -490,7 +490,8 @@ _RULES: tuple[tuple[str, float, re.Pattern[str], bool], ...] = (
         "academic",
         _STRONG,
         _words(
-            r"papers?|arxiv|peer[- ]reviewed|journal|scholarly|meta-analysis"
+            r"(?:research|academic|scientific|conference|working|white) papers?"
+            r"|arxiv|peer[- ]reviewed|journal|scholarly|meta-analysis"
             r"|systematic review|preprint"
         ),
         False,
@@ -501,6 +502,16 @@ _RULES: tuple[tuple[str, float, re.Pattern[str], bool], ...] = (
     ("academic", _MEDIUM, _words(r"thesis|dissertation|clinical trials?"), False),
     # Everyday words too: "market research", "case study", "study tips".
     ("academic", _WEAK, _words(r"stud(?:y|ies)|research"), False),
+    # A bare "paper" is also a household product ("paper towels").
+    (
+        "academic",
+        _WEAK,
+        _words(
+            r"papers?(?! (?:towels?|plates?|cups?|bags?|clips?|napkins?|money"
+            r"|planes?|work|weights?|shredders?|cutters?|trails?|mills?)\b)"
+        ),
+        False,
+    ),
 )
 # A year within one of the current one is a weak recency cue.
 _YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")

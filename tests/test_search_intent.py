@@ -406,18 +406,18 @@ class TestPlanQueries:
         assert steps[1].language == "vi"
 
     def test_academic_adds_science_category_and_scholarly_sources(self):
-        steps = self._plan("transformer attention paper")
+        steps = self._plan("transformer attention research paper")
 
         assert steps[0].categories == "science"
         assert steps[0].include_domains is None
         assert steps[1].purpose == "scholarly"
-        assert steps[1].query == "transformer attention paper"
+        assert steps[1].query == "transformer attention research paper"
         assert steps[1].include_domains == SCHOLARLY_DOMAINS
         assert len(steps) == 2
 
     def test_academic_respects_caller_filters(self):
         steps = self._plan(
-            "transformer attention paper",
+            "transformer attention research paper",
             categories="it",
             include_domains=["example.org"],
         )
@@ -455,10 +455,10 @@ class TestPlanQueries:
         assert {step.language for step in steps} == {"en"}
 
     def test_step_to_dict(self):
-        step = self._plan("transformer attention paper")[1]
+        step = self._plan("transformer attention research paper")[1]
 
         assert step.to_dict() == {
-            "query": "transformer attention paper",
+            "query": "transformer attention research paper",
             "purpose": "scholarly",
             "time_range": None,
             "categories": "general",

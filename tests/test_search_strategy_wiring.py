@@ -370,7 +370,7 @@ async def test_plan_academic_adds_the_scholarly_step(live_cache):
     with patch.object(server, "_run_configured_search", chain):
         result = payload(
             await server.search(
-                "search", query="transformer attention paper", strategy="plan"
+                "search", query="transformer attention research paper", strategy="plan"
             )
         )
 
