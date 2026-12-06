@@ -191,6 +191,45 @@ def is_transient_curl_error(exc: BaseException) -> bool:
     )
 
 
+_HEADLESS_PERMANENT_MARKERS = (
+    "err_cert_",
+    "err_ssl_",
+    "certificate",
+)
+_HEADLESS_TRANSIENT_MARKERS = (
+    "timeout",
+    "timed out",
+    "net::err_connection_",
+    "net::err_timed_out",
+    "net::err_name_not_resolved",
+    "net::err_network_",
+    "net::err_internet_disconnected",
+    "net::err_socket_not_connected",
+    "net::err_tunnel_connection_failed",
+    "econnrefused",
+    "econnreset",
+    "etimedout",
+)
+
+
+def is_transient_headless_error(exc: BaseException) -> bool:
+    """Whether a browser-leg error is transient (timeout, connection, DNS).
+
+    Browser engines surface navigation failures as exceptions whose message
+    carries a Chromium ``net::ERR_*`` code or a timeout, so the message is
+    classified. TLS and certificate errors are not transient: the host's
+    answer will not change on the next request.
+    """
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError)):
+        return True
+    text = str(exc).lower()
+    if any(marker in text for marker in _HEADLESS_PERMANENT_MARKERS):
+        return False
+    return any(marker in text for marker in _HEADLESS_TRANSIENT_MARKERS)
+
+
 async def request_with_retry(
     client: httpx.AsyncClient,
     method: str,

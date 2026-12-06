@@ -49,6 +49,7 @@ from wet.sources.resilience import (
     extract_breaker,
     host_key,
     is_transient_curl_error,
+    is_transient_headless_error,
     is_transient_status,
     observe_fetches,
     request_with_retry,
@@ -272,7 +273,21 @@ async def _get_crawler(stealth: bool = False) -> AsyncWebCrawler:
                 _browsers.move_to_end(namespace)
                 return live.crawler
 
-            # Tear down the namespace's browser with a different stealth mode
+            # Tear down the namespace's browser with a different stealth mode,
+            # but never while a caller still holds a lease on it: closing it
+            # would abort that caller's fetch. Wait until the last lease ends.
+            if live is not None and live.leases:
+                if deadline is None:
+                    deadline = loop.time() + _browser_wait_seconds()
+                try:
+                    await asyncio.wait_for(cond.wait(), deadline - loop.time())
+                except TimeoutError:
+                    raise BrowsersBusyError(
+                        f"the browser of this namespace is in use with a "
+                        f"different stealth mode, and was not free within "
+                        f"{_browser_wait_seconds():g}s. Try again in a moment."
+                    ) from None
+                continue
             if live is not None:
                 logger.debug(f"Recycling browser (stealth {live.stealth} -> {stealth})")
                 await _close_browser(namespace, keep_profile=True)
@@ -494,7 +509,9 @@ def _build_scraping_agent(stealth: bool = True) -> ScrapingAgent:
     strategies.update(_build_headless_strategies(stealth, identity=identity))
     for name in ("headless", "invisible"):
         if name in strategies:
-            strategies[name] = OutcomeReportingStrategy(strategies[name])
+            strategies[name] = OutcomeReportingStrategy(
+                strategies[name], is_transient_error=is_transient_headless_error
+            )
     # Optional, key-gated CAPTCHA tier: appended LAST so it is only reached after
     # the lighter strategies fail validation (e.g. on a Cloudflare Turnstile).
     # Lazy-imported so the heavier CapSolver/patchright path loads only when a key

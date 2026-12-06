@@ -265,7 +265,9 @@ class _PerSubCache:
         # WebCache.stats() maps each action to {"total", "active", "hits"};
         # sum those counters per action across the namespace files.
         merged: dict[str, dict[str, int]] = {}
-        for cache in self._caches.values():
+        with self._lock:
+            caches = list(self._caches.values())
+        for cache in caches:
             for action, counts in cache.stats().items():
                 bucket = merged.setdefault(action, {"total": 0, "active": 0, "hits": 0})
                 for field, value in counts.items():
@@ -273,9 +275,11 @@ class _PerSubCache:
         return merged
 
     def close(self) -> None:
-        for cache in self._caches.values():
+        with self._lock:
+            caches = list(self._caches.values())
+            self._caches.clear()
+        for cache in caches:
             cache.close()
-        self._caches.clear()
 
 
 async def _wait_for_backend_init() -> None:
@@ -2155,8 +2159,6 @@ async def docs_import_source(  # noqa: PLR0913
 
     Use `help` tool with tool_name="docs_import_source" for full parameter documentation.
     """
-    from hull_core.auth.context import current_user
-
     from wet.handlers.docs_handlers import handle_docs_import_source
 
     # docs.db is one store shared by every user: on a multi-user server no
@@ -2164,7 +2166,7 @@ async def docs_import_source(  # noqa: PLR0913
     # started with decides too, not only the request identity: a tool run as
     # a background task may not see the caller's identity. An unknown mode
     # counts as multi-user.
-    multi_user = _served_auth_mode in (None, "multi") or current_user().mode == "multi"
+    multi_user = _multi_user_server()
     return await handle_docs_import_source(
         _docs_db,
         source,
@@ -2781,6 +2783,11 @@ MULTI_USER_WARMUP_DISABLED = (
 )
 
 
+# Auth modes that serve one trusted caller. Anything else, including an unknown
+# or unset mode, counts as multi-user (fail closed).
+_SINGLE_USER_AUTH_MODES = frozenset({"no-auth", "token"})
+
+
 def _multi_user_server() -> bool:
     """True when the caller shares this process with other users.
 
@@ -2790,7 +2797,10 @@ def _multi_user_server() -> bool:
     """
     from hull_core.auth.context import current_user
 
-    return _served_auth_mode in (None, "multi") or current_user().mode == "multi"
+    return (
+        _served_auth_mode not in _SINGLE_USER_AUTH_MODES
+        or current_user().mode == "multi"
+    )
 
 
 async def _handle_config_status() -> dict[str, Any]:
@@ -4062,14 +4072,17 @@ def run_server_blocking(
         uvicorn.run(app, host=bind_host, port=bind_port, log_level="info")
 
 
-def run_stdio() -> None:
-    """Run the MCP server over stdio transport (stderr-only logging)."""
+def run_stdio(hull=None) -> None:
+    """Run the MCP server over stdio transport (stderr-only logging).
+
+    ``hull`` is the instance settings, resolved from config when omitted.
+    """
     global _served_auth_mode
 
     from wet.runtime import hull_settings
 
     # stdio has no authenticator; the configured mode still decides.
-    _served_auth_mode = hull_settings().server.auth
+    _served_auth_mode = (hull if hull is not None else hull_settings()).server.auth
     logger.remove()
     logger.add(sys.stderr, level=settings.log_level, diagnose=False)
     mcp.run(transport="stdio")

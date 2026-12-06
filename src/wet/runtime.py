@@ -119,8 +119,10 @@ def sub_root(namespace: str | None = None) -> Path:
     live here. The docs corpus (docs.db) stays at the host root — it is
     host-imported shared content, queried read-only by all namespaces.
     """
+    from hull_core.storage import validate_sub
+
     ns = namespace if namespace is not None else current_sub()
-    return wet_config_dir() / "subs" / ns
+    return wet_config_dir() / "subs" / validate_sub(ns)
 
 
 def model_cell(task: str, settings: HullSettings | None = None) -> ModelCell:

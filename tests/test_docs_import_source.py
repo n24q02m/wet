@@ -1824,6 +1824,9 @@ def test_stdio_server_records_the_configured_auth_mode(
 ) -> None:
     from unittest.mock import patch
 
+    # Start unset: the assertion below then proves run_stdio wrote the mode,
+    # whatever the autouse fixture pre-set.
+    monkeypatch.setattr(srv, "_served_auth_mode", None)
     if auth == "multi":
         _multi_user_config(tmp_path)
     else:
