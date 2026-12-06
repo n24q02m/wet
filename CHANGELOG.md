@@ -2,6 +2,53 @@
 
 <!-- version list -->
 
+## v3.27.0-beta.1 (2026-12-06)
+
+### Bug Fixes
+
+- Drop unused diskcache dep and update fixture and benchmark workflow test
+  ([#2022](https://github.com/n24q02m/wet/pull/2022),
+  [`1c3e04e`](https://github.com/n24q02m/wet/commit/1c3e04ee668c60cd1389028d15c07f470986092f))
+
+- Harden cache locks, namespace validation, headless retries, and intent rules
+  ([#2026](https://github.com/n24q02m/wet/pull/2026),
+  [`81f955e`](https://github.com/n24q02m/wet/commit/81f955e57e6d4ba89d1bf6af42ed2ce7c7fcb1bc))
+
+- Wrap benchmark workflow contract assertion for ruff format
+  ([#2022](https://github.com/n24q02m/wet/pull/2022),
+  [`1c3e04e`](https://github.com/n24q02m/wet/commit/1c3e04ee668c60cd1389028d15c07f470986092f))
+
+- **deps**: Bump fastmcp to >=4.2.7 ([#2025](https://github.com/n24q02m/wet/pull/2025),
+  [`f1ac163`](https://github.com/n24q02m/wet/commit/f1ac163610a61bcfeeb7055da10c1d48c1d0bc0f))
+
+- **deps**: Lock file maintenance ([#2024](https://github.com/n24q02m/wet/pull/2024),
+  [`fa8278b`](https://github.com/n24q02m/wet/commit/fa8278bd44c0934d16cee4530c5b69b818437936))
+
+- **deps**: Lock file maintenance ([#2014](https://github.com/n24q02m/wet/pull/2014),
+  [`0b3d347`](https://github.com/n24q02m/wet/commit/0b3d347f006b4e986bccc25759fa0ec1c1ad63da))
+
+- **deps**: Update ghcr.io/astral-sh/uv:latest Docker digest to 9a08061
+  ([#2018](https://github.com/n24q02m/wet/pull/2018),
+  [`ac32797`](https://github.com/n24q02m/wet/commit/ac32797d16b7409c60792a0f9907464686ff70b0))
+
+- **deps**: Update ghcr.io/astral-sh/uv:latest Docker digest to b22461f
+  ([#2023](https://github.com/n24q02m/wet/pull/2023),
+  [`1a5060c`](https://github.com/n24q02m/wet/commit/1a5060c7e87eb55acf26c37d543a4daffdb5dc5b))
+
+- **deps**: Update patch dependencies ([#2020](https://github.com/n24q02m/wet/pull/2020),
+  [`580f5a5`](https://github.com/n24q02m/wet/commit/580f5a54719392e9f0a4f61ee92308405bc9c11b))
+
+- **deps**: Update python:3.13-slim-bookworm Docker digest to f0fa218
+  ([#2019](https://github.com/n24q02m/wet/pull/2019),
+  [`2eb0101`](https://github.com/n24q02m/wet/commit/2eb0101fbcaa12af3a73e28393506e883c3cda9f))
+
+### Features
+
+- Apply Wave 5c CI/CD security hardening and BSR v1.16.0
+  ([#2022](https://github.com/n24q02m/wet/pull/2022),
+  [`1c3e04e`](https://github.com/n24q02m/wet/commit/1c3e04ee668c60cd1389028d15c07f470986092f))
+
+
 ## v3.26.0 (2026-12-01)
 
 ### Bug Fixes
