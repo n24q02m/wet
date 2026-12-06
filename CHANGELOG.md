@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v3.28.0 (2026-12-06)
+
+### Bug Fixes
+
+- **deps**: Lock file maintenance ([#2030](https://github.com/n24q02m/wet/pull/2030),
+  [`af88b62`](https://github.com/n24q02m/wet/commit/af88b623cf5ec186370bc591ae304a406186a6c6))
+
+
 ## v3.28.0-beta.1 (2026-12-06)
 
 ### Bug Fixes
