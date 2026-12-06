@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v3.28.0-beta.1 (2026-12-06)
+
+### Bug Fixes
+
+- **deps**: Lock file maintenance ([#2029](https://github.com/n24q02m/wet/pull/2029),
+  [`84415d6`](https://github.com/n24q02m/wet/commit/84415d6c1b928f76c25c49482e4a41fab84fe67b))
+
+### Features
+
+- Bump n24q02m-hull to >=0.14.0,<0.15 ([#2027](https://github.com/n24q02m/wet/pull/2027),
+  [`de27318`](https://github.com/n24q02m/wet/commit/de273182659916ea1b29ab70cda470a60f091b5a))
+
+
 ## v3.27.0 (2026-12-06)
 
 
