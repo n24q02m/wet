@@ -36,7 +36,7 @@ dependencies = [
     "n24q02m-hull[web]>=0.13.0,<0.14",
     # MCP Server
     "mcp[cli]>=2.3.0,<3",
-    "fastmcp[tasks]>=4.2.2,<5",
+    "fastmcp[tasks]>=4.2.7,<5",
     # HTTP Client
     "httpx",
     # IDNA host normalisation (extract breaker keys, steering exclusions)
@@ -248,4 +248,4 @@ override-dependencies = ["unclecode-litellm ; sys_platform == 'unreachable'"]
 # n24q02m-hull and fastretrieval are released by this stack and consumed right
 # after release, so they are exempt here and in renovate.json alike.
 exclude-newer = "7 days"
-exclude-newer-package = { n24q02m-hull = false, fastretrieval = false }
+exclude-newer-package = { n24q02m-hull = false, fastretrieval = false, fastmcp = false, fastmcp-slim = false, fastmcp-tasks = false }
