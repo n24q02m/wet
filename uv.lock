@@ -1661,7 +1661,7 @@ wheels = [
 
 [[package]]
 name = "invisible-core"
-version = "63.68.0"
+version = "70.83.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "maxminddb" },
@@ -1670,14 +1670,14 @@ dependencies = [
     { name = "requests", extra = ["socks"] },
     { name = "tzdata" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ed/52/fcb07b20d8aaebf3c563e21a97975adbe2ac0703ca7a75abd3b68b72af82/invisible_core-63.68.0.tar.gz", hash = "sha256:4aca2b5793e0181d1c36c2f412254289c93e6f5b69ddcebb0a314d65ffb4971e", size = 1682682, upload-time = "2026-11-13T09:56:48.9Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9d/11/1358b8531d0d0280af58a81f5930b02dd23c3b5baceb9efa0027544fd1a8/invisible_core-70.83.0.tar.gz", hash = "sha256:1dff040e41f5aba5aa07e086328ca436291fddbd31514d1bc9a9dbfc4ba7fb6a", size = 1849447, upload-time = "2026-11-26T20:53:15.372Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/95/44/3c564a44d7c9ce130aa7b7016569b77b82c861c7bf8c55d7297540124a0c/invisible_core-63.68.0-py3-none-any.whl", hash = "sha256:c1ecb1d63e83d5c0fac73626762ec9dd693ff50cf007b28015959aef76c29ff7", size = 1181372, upload-time = "2026-11-13T09:56:47.102Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/e2/8dcebd386dadb99a0df771d2ccb5da6158f33a89fcbf59715d86c96ca59c/invisible_core-70.83.0-py3-none-any.whl", hash = "sha256:f7144262686adf54a4a1c85a8d17f76b31dc4ddcfbd6636d777c5c39963d3293", size = 1238532, upload-time = "2026-11-26T20:53:13.777Z" },
 ]
 
 [[package]]
 name = "invisible-playwright"
-version = "0.51.1"
+version = "0.60.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "greenlet" },
@@ -1685,9 +1685,9 @@ dependencies = [
     { name = "psutil" },
     { name = "pyee" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ff/1c/30b86cfc3046cf35dc8e2f5c3b04f485ab6926aa654bb7ac1371a445d3b0/invisible_playwright-0.51.1.tar.gz", hash = "sha256:1462aea1bb6e3ad57d7af6c46ef2478bdb65cafcf4e8b12810ec8f0dc133769a", size = 4694640, upload-time = "2026-11-13T13:44:45.167Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/bd/34d1113ccbec94bd2c501f669fa4c8230aa5d671e76fc446aac15c381d99/invisible_playwright-0.60.0.tar.gz", hash = "sha256:7285f5756ad2031087d12f339c2e89b76bdb953449c9151c0edc11a58d96d9c6", size = 2624598, upload-time = "2026-11-27T04:50:42.277Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/83/d04c366c5d2b1c842893f0359bbf3b4e548e063ba36c0ac8f223ff3dba0a/invisible_playwright-0.51.1-py3-none-any.whl", hash = "sha256:149783068df72d70241d80d51a339bf8482dba8fecf0c90498fba8e8d8e4d9cf", size = 645069, upload-time = "2026-11-13T13:44:43.285Z" },
+    { url = "https://files.pythonhosted.org/packages/37/43/5c367f43f6e7cdd90b82ac3cdf749a93b1d393894f05675efb7c7bd09c8e/invisible_playwright-0.60.0-py3-none-any.whl", hash = "sha256:00509578944ff0d742761d4d5f19fcde21b7657197fa24ab0718e076ebdf9aa6", size = 671673, upload-time = "2026-11-27T04:50:40.43Z" },
 ]
 
 [[package]]
@@ -2496,7 +2496,7 @@ wheels = [
 
 [[package]]
 name = "n24q02m-hull"
-version = "0.13.0"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -2508,9 +2508,9 @@ dependencies = [
     { name = "starlette" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/46/33/830d1b0a401a7340a00cec9097d050754289646a1ff06e5a3ef512f6b406/n24q02m_hull-0.13.0.tar.gz", hash = "sha256:33944221c3b33e802a8dd99e25a7cbe444fc37d503c86d1b7d7147f15ef0332e", size = 1092031, upload-time = "2026-12-01T23:31:46.643Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0c/51/4062ef7dbc5dfe3d0fc949621712dc52f13c9aa3f92ccffb185bf87a237a/n24q02m_hull-0.14.0.tar.gz", hash = "sha256:54d7f186c6ce7960adb1570410ab8f41e99e66fe9c5d14ccf4fba6c53451868d", size = 1092097, upload-time = "2026-12-06T15:29:34.954Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/93/5abf5f02e1e3587f88fac98b4d5c07e97b699e3329f40afc276c41e84832/n24q02m_hull-0.13.0-py3-none-any.whl", hash = "sha256:f7821c229bd01485a34e88609b4d6b91e82b24f560157ce76324579805ac166d", size = 255923, upload-time = "2026-12-01T23:31:45.379Z" },
+    { url = "https://files.pythonhosted.org/packages/89/13/44ec09689beba52e09f46c5b7f1d25bca6c3749f5f0c1394bc2e4b38154e/n24q02m_hull-0.14.0-py3-none-any.whl", hash = "sha256:fc1f10d14ade34dbaa73cdb58ac3ce5a3e6fce2c792485ce27e407971fd40ff3", size = 256095, upload-time = "2026-12-06T15:29:33.343Z" },
 ]
 
 [package.optional-dependencies]
@@ -2604,9 +2604,9 @@ requires-dist = [
     { name = "loguru" },
     { name = "markitdown", extras = ["pdf", "docx", "pptx", "xlsx"] },
     { name = "mcp", extras = ["cli"], specifier = ">=2.3.0,<3" },
-    { name = "n24q02m-hull", extras = ["identity"], marker = "extra == 'identity'", specifier = ">=0.13.0,<0.14" },
-    { name = "n24q02m-hull", extras = ["invisible"], marker = "extra == 'invisible'", specifier = ">=0.13.0,<0.14" },
-    { name = "n24q02m-hull", extras = ["web"], specifier = ">=0.13.0,<0.14" },
+    { name = "n24q02m-hull", extras = ["identity"], marker = "extra == 'identity'", specifier = ">=0.14.0,<0.15" },
+    { name = "n24q02m-hull", extras = ["invisible"], marker = "extra == 'invisible'", specifier = ">=0.14.0,<0.15" },
+    { name = "n24q02m-hull", extras = ["web"], specifier = ">=0.14.0,<0.15" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "pydantic", specifier = ">=2.13.4,<2.15" },
