@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v3.28.1-beta.1 (2026-12-07)
+
+### Bug Fixes
+
+- Lazy-load crawl4ai, migrate wet paths to ~/.n24q02m/wet, and use Python SessionStart hook
+  ([#2034](https://github.com/n24q02m/wet/pull/2034),
+  [`af2ef8f`](https://github.com/n24q02m/wet/commit/af2ef8ff71815e8dc6b72cbab2e77d367e3e8afd))
+
+
 ## v3.28.0 (2026-12-06)
 
 ### Bug Fixes
