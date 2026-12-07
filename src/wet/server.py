@@ -437,7 +437,7 @@ async def _lifespan_startup() -> asyncio.Task | None:
     # 2. Initialize the web cache (per-namespace files under ~/.wet/subs/)
     if settings.wet_cache:
         _web_cache = _PerSubCache()
-        logger.info("Web cache enabled (per-sub under ~/.wet/subs/)")
+        logger.info("Web cache enabled (per-sub under ~/.n24q02m/wet/subs/)")
 
     # 3. Initialize embedding backend (dual-backend: cloud or local)
     _embedding_dims = settings.embedding_dims or DEFAULT_EMBEDDING_DIMS
@@ -771,7 +771,7 @@ async def _embed(text: str, is_query: bool = False) -> list[float] | None:
         # semantic search behind a keyword-only fallback.
         logger.error(
             f"Embedding permanently failing: {e}. "
-            "Check the [models.embed] cell in ~/.wet/config.toml."
+            "Check the [models.embed] cell in ~/.n24q02m/wet/config.toml."
         )
         raise
 
@@ -801,7 +801,7 @@ async def _embed_batch(texts: list[str]) -> list[list[float]] | None:
         # as a working semantic index.
         logger.error(
             f"Batch embedding permanently failing: {e}. "
-            "Check the [models.embed] cell in ~/.wet/config.toml."
+            "Check the [models.embed] cell in ~/.n24q02m/wet/config.toml."
         )
         raise
 
