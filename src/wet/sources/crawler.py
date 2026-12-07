@@ -15,6 +15,8 @@ transitive dependency, so we no longer require a direct
 ``crawl4ai`` entry in ``pyproject.toml``.
 """
 
+from __future__ import annotations
+
 import asyncio
 import collections
 import json
@@ -28,7 +30,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
-from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig
 from hull_web.scraper import ScrapingAgent
 from hull_web.scraper.strategies import (
     BasicHTTPStrategy,
@@ -56,7 +57,40 @@ from wet.sources.resilience import (
 )
 
 if TYPE_CHECKING:
+    from crawl4ai import AsyncWebCrawler as _AsyncWebCrawlerType
+    from crawl4ai import BrowserConfig as _BrowserConfigType
+    from crawl4ai import CrawlerRunConfig as _CrawlerRunConfigType
     from hull_core.auth.users import PathScope
+
+    AsyncWebCrawler = _AsyncWebCrawlerType
+    BrowserConfig = _BrowserConfigType
+    CrawlerRunConfig = _CrawlerRunConfigType
+else:
+    AsyncWebCrawler: Any = None
+    BrowserConfig: Any = None
+    CrawlerRunConfig: Any = None
+
+
+def _ensure_crawl4ai() -> None:
+    """Import heavy crawl4ai types lazily while keeping patchable globals."""
+    global AsyncWebCrawler, BrowserConfig, CrawlerRunConfig
+    if (
+        AsyncWebCrawler is not None
+        and BrowserConfig is not None
+        and CrawlerRunConfig is not None
+    ):
+        return
+    from crawl4ai import AsyncWebCrawler as real_awc
+    from crawl4ai import BrowserConfig as real_bc
+    from crawl4ai import CrawlerRunConfig as real_crc
+
+    if AsyncWebCrawler is None:
+        AsyncWebCrawler = real_awc
+    if BrowserConfig is None:
+        BrowserConfig = real_bc
+    if CrawlerRunConfig is None:
+        CrawlerRunConfig = real_crc
+
 
 # Document extensions that markitdown handles better than Crawl4AI
 _DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".pptx", ".xlsx", ".doc", ".ppt", ".xls"}
@@ -166,6 +200,7 @@ def _browser_config(
     stealth: bool = False, user_data_dir: str | None = None
 ) -> BrowserConfig:
     """Create BrowserConfig with an isolated data directory (per process by default)."""
+    _ensure_crawl4ai()
     extra_args: list[str] = []
 
     # Docker/CI/Cloudflare-Containers environments need --no-sandbox (Chromium
@@ -205,6 +240,7 @@ def _get_semaphore() -> asyncio.Semaphore:
 
 def _crawler_run_config() -> CrawlerRunConfig:
     """Build the shared Crawl4AI run policy for legacy crawler actions."""
+    _ensure_crawl4ai()
     return CrawlerRunConfig(
         verbose=False,
         check_robots_txt=settings.respect_robots_txt,
@@ -314,6 +350,7 @@ async def _get_crawler(stealth: bool = False) -> AsyncWebCrawler:
                 await _close_browser(idle)
 
         # Start a fresh browser (retry once on failure)
+        _ensure_crawl4ai()
         data_dir = _browser_data_dir(namespace)
         for attempt in range(2):
             logger.info(f"Starting shared browser (stealth={stealth})...")
@@ -1401,7 +1438,7 @@ async def batch_extract(
 
 
 async def convert_local_files(
-    paths: list[str], *, scope: "PathScope | None" = None
+    paths: list[str], *, scope: PathScope | None = None
 ) -> str:
     """Convert local files to Markdown via markitdown.
 
