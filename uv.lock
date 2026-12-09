@@ -2496,7 +2496,7 @@ wheels = [
 
 [[package]]
 name = "n24q02m-hull"
-version = "0.14.0"
+version = "0.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -2508,9 +2508,9 @@ dependencies = [
     { name = "starlette" },
     { name = "uvicorn" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0c/51/4062ef7dbc5dfe3d0fc949621712dc52f13c9aa3f92ccffb185bf87a237a/n24q02m_hull-0.14.0.tar.gz", hash = "sha256:54d7f186c6ce7960adb1570410ab8f41e99e66fe9c5d14ccf4fba6c53451868d", size = 1092097, upload-time = "2026-12-06T15:29:34.954Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/28/ff42153ccbb3f8038903aa41a67743efdea4ec274022c5db743157d527ca/n24q02m_hull-0.15.0.tar.gz", hash = "sha256:711324511cf8c2da7c7a68d47671c45788316c50f7b9255c0c1506911e2f2b98", size = 1092049, upload-time = "2026-12-07T11:09:42.121Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/89/13/44ec09689beba52e09f46c5b7f1d25bca6c3749f5f0c1394bc2e4b38154e/n24q02m_hull-0.14.0-py3-none-any.whl", hash = "sha256:fc1f10d14ade34dbaa73cdb58ac3ce5a3e6fce2c792485ce27e407971fd40ff3", size = 256095, upload-time = "2026-12-06T15:29:33.343Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/1f/cdc354a407d2af673732d63aa9a87ae1efba42f4bf80f238997e27a1cc27/n24q02m_hull-0.15.0-py3-none-any.whl", hash = "sha256:1d4d4ad638e7d33e4a692660f16c54308542031443478e04e9e91b697fcdb288", size = 256094, upload-time = "2026-12-07T11:09:40.737Z" },
 ]
 
 [package.optional-dependencies]
@@ -2604,9 +2604,9 @@ requires-dist = [
     { name = "loguru" },
     { name = "markitdown", extras = ["pdf", "docx", "pptx", "xlsx"] },
     { name = "mcp", extras = ["cli"], specifier = ">=2.3.0,<3" },
-    { name = "n24q02m-hull", extras = ["identity"], marker = "extra == 'identity'", specifier = ">=0.14.0,<0.15" },
-    { name = "n24q02m-hull", extras = ["invisible"], marker = "extra == 'invisible'", specifier = ">=0.14.0,<0.15" },
-    { name = "n24q02m-hull", extras = ["web"], specifier = ">=0.14.0,<0.15" },
+    { name = "n24q02m-hull", extras = ["identity"], marker = "extra == 'identity'", specifier = ">=0.14.0,<0.16" },
+    { name = "n24q02m-hull", extras = ["invisible"], marker = "extra == 'invisible'", specifier = ">=0.14.0,<0.16" },
+    { name = "n24q02m-hull", extras = ["web"], specifier = ">=0.14.0,<0.16" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "pydantic", specifier = ">=2.13.4,<2.15" },
