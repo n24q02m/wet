@@ -2540,7 +2540,7 @@ web = [
 
 [[package]]
 name = "n24q02m-wet"
-version = "3.28.2b1"
+version = "3.28.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiolimiter" },
