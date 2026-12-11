@@ -2,6 +2,25 @@
 
 <!-- version list -->
 
+## v3.28.2-beta.1 (2026-12-11)
+
+### Bug Fixes
+
+- **deps**: Lock file maintenance ([#2033](https://github.com/n24q02m/wet/pull/2033),
+  [`7cae3b6`](https://github.com/n24q02m/wet/commit/7cae3b63becd1c1137c565db0e056a235ddb45c1))
+
+- **deps**: Update astral-sh/setup-uv action to v10.4.2
+  ([#2035](https://github.com/n24q02m/wet/pull/2035),
+  [`6464b9b`](https://github.com/n24q02m/wet/commit/6464b9bacb5c7f62123c538dbe69a0173a5ad321))
+
+- **deps**: Update ghcr.io/astral-sh/uv:latest Docker digest to c27ad01
+  ([#2037](https://github.com/n24q02m/wet/pull/2037),
+  [`0c41b23`](https://github.com/n24q02m/wet/commit/0c41b232224ba05b03509482348fd27ea5be0b49))
+
+- **deps**: Update minor dependencies ([#2036](https://github.com/n24q02m/wet/pull/2036),
+  [`14057f2`](https://github.com/n24q02m/wet/commit/14057f2a43db670408a6569ae4d091d079c8b604))
+
+
 ## v3.28.1 (2026-12-07)
 
 
