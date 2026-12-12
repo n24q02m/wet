@@ -1,0 +1,23 @@
+# VEX / time-bounded vulnerability exemptions for OSV-Scanner.
+# Every entry carries an expiry date and technical justification; real fixable
+# runtime vulnerabilities must be upgraded instead of ignored.
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+effectiveUntil = 2027-03-15
+reason = "orjson 3.13.0 (latest PyPI release) has no upstream fix available; transitive dependency via n24q02m-hull[web] (langgraph-sdk/langsmith) and langsmith>=0.10.10; remove once orjson ships a fixed release"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4404"
+effectiveUntil = 2027-03-15
+reason = "orjson 3.13.0 (latest PyPI release) has no upstream fix available; transitive dependency via n24q02m-hull[web] (langgraph-sdk/langsmith) and langsmith>=0.10.10; remove once orjson ships a fixed release"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+effectiveUntil = 2027-03-15
+reason = "orjson 3.13.0 (latest PyPI release) has no upstream fix available; transitive dependency via n24q02m-hull[web] (langgraph-sdk/langsmith) and langsmith>=0.10.10; remove once orjson ships a fixed release"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+effectiveUntil = 2027-03-15
+reason = "orjson 3.13.0 (latest PyPI release) has no upstream fix available; transitive dependency via n24q02m-hull[web] (langgraph-sdk/langsmith) and langsmith>=0.10.10; remove once orjson ships a fixed release"
