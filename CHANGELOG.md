@@ -2,6 +2,20 @@
 
 <!-- version list -->
 
+## v3.29.0-beta.1 (2026-12-12)
+
+### Bug Fixes
+
+- Ignore unpatched transitive orjson advisories in osv-scanner
+  ([#2039](https://github.com/n24q02m/wet/pull/2039),
+  [`0224d96`](https://github.com/n24q02m/wet/commit/0224d962c362423008a3a80cd5d447b5c31dcdf5))
+
+### Features
+
+- Add opt-in Parallel MCP search ([#2038](https://github.com/n24q02m/wet/pull/2038),
+  [`2ab2d7f`](https://github.com/n24q02m/wet/commit/2ab2d7fc83a89ad90d592b17fa74fc73ce693cbc))
+
+
 ## v3.28.2 (2026-12-11)
 
 
