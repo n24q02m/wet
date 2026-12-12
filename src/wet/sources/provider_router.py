@@ -61,7 +61,7 @@ def select_provider_order(
     names = (
         [n.strip().lower() for n in candidates if n.strip()]
         if candidates is not None
-        else [c.name for c in list_provider_cards()]
+        else [c.name for c in list_provider_cards() if not c.opt_in]
     )
 
     eligible: list[tuple[tuple[int, int, int, int], str]] = []

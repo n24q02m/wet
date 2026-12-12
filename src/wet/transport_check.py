@@ -136,6 +136,7 @@ UVX_SEARXNG_BLOCKED_ERROR = (
     "     then set SEARCH_BACKENDS=tavily  (or brave / exa / kagi)\n"
     "  1b. No key at all — use the keyless API backends:\n"
     "       SEARCH_BACKENDS=keenable,firecrawl   (or set WET_ALLOW_SERP_SCRAPE=true for duckduckgo,startpage)\n"
+    "     Or opt in to keyless Parallel MCP with SEARCH_BACKENDS=parallel.\n"
     "  2. Point at an already-running SearXNG:\n"
     "       SEARXNG_URL=https://your-searxng.example\n"
     "  3. Build and run from this checkout (bundles SearXNG):\n"

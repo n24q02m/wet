@@ -7,6 +7,8 @@ Search the web, academic papers, or library documentation.
 ### search
 Web search via the `SEARCH_BACKENDS` provider chain with runtime fallback. Unset, the chain is `tavily,keenable,firecrawl` (Tavily when `TAVILY_API_KEY` is set, then keyless KeenAble/Firecrawl APIs), ordered by `WET_ROUTER_POLICY` (`free` | `balanced` | `quality`) and protected by per-provider circuit breakers. Backends: `tavily` | `brave` | `exa` | `kagi` | `openrouter` (cloud, keyed) | `firecrawl` (key optional) | `keenable` (key optional) | `duckduckgo` | `startpage` (opt-in SERP scrapers; require `WET_ALLOW_SERP_SCRAPE=true`) | `searxng` (opt-in; set `SEARXNG_URL` to your own instance).
 
+Set `SEARCH_BACKENDS=parallel` before starting wet to opt in to [Parallel MCP](https://docs.parallel.ai/integrations/mcp/quickstart), or add `parallel` to your existing chain. Its default Fast mode is keyless and rate-limited. wet sends the search text as an objective and focused keyword queries to `https://mcp.parallel.ai/mcp`, respecting standard HTTP proxy environment variables. Domain filters (including inline `site:` and `-site:`) are enforced on returned URLs. Language, time range and category are preferences; searches requiring a region skip this backend.
+
 **Parameters:**
 - `query` (required): Search query string
 - `categories`: Search category - general, images, videos, files (default: general)

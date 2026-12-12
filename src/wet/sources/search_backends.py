@@ -1328,6 +1328,10 @@ def _make_backend(name: str, searxng_url: str | None = None) -> SearchBackend:
                 _config_value(config, "KEENABLE_API_KEY", settings.keenable_api_key)
             )
         )
+    if name == "parallel":
+        from wet.sources.parallel_search import ParallelBackend
+
+        return ParallelBackend()
     if name == "duckduckgo":
         if not serp_scrape_allowed():
             raise ValueError(
@@ -1408,8 +1412,8 @@ def has_uvx_runnable_backend() -> bool:
             _config_value(config, "EXA_API_KEY", settings.exa_api_key)
         ):
             return True
-        if name in ("firecrawl", "keenable"):
-            # keyless-capable REST endpoints: plain httpx, no local spawn
+        if name in ("firecrawl", "keenable", "parallel"):
+            # Keyless HTTP endpoints: no local spawn.
             return True
         if name in ("duckduckgo", "startpage"):
             if serp_scrape_allowed():

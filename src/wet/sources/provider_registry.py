@@ -22,6 +22,7 @@ class ProviderCard:
     requires_serp_scrape: bool = False
     priority: int = 50
     description: str = ""
+    opt_in: bool = False
 
 
 PROVIDER_REGISTRY: dict[str, ProviderCard] = {
@@ -42,6 +43,14 @@ PROVIDER_REGISTRY: dict[str, ProviderCard] = {
         key_env="FIRECRAWL_API_KEY",
         priority=30,
         description="Firecrawl search (keyless fallback or BYO key).",
+    ),
+    "parallel": ProviderCard(
+        name="parallel",
+        cost_tier="free",
+        capabilities=frozenset({"search", "web", "domains"}),
+        priority=35,
+        description="Opt-in Parallel MCP web search (keyless, rate-limited).",
+        opt_in=True,
     ),
     "searxng": ProviderCard(
         name="searxng",
@@ -184,6 +193,9 @@ def list_provider_cards() -> list[ProviderCard]:
 
 def registry_status_snapshot() -> dict[str, object]:
     """Summarize registered provider configuration and health for ``config status``."""
+    from wet.sources.search_backends import chain_backend_names
+
+    configured = set(chain_backend_names())
     metrics = search_metrics.snapshot()
     budget = getattr(settings, "wet_search_budget", 0) or 0
     providers_out: dict[str, dict[str, object]] = {}
@@ -195,7 +207,8 @@ def registry_status_snapshot() -> dict[str, object]:
             "cost_tier": card.cost_tier,
             "requires_key": card.requires_key,
             "requires_serp_scrape": card.requires_serp_scrape,
-            "enabled": (not card.requires_serp_scrape) or serp_scrape_allowed(),
+            "enabled": (not card.opt_in or card.name in configured)
+            and (not card.requires_serp_scrape or serp_scrape_allowed()),
             "circuit_open": open_circuit,
             "budget_ok": budget_ok,
             "query_count": q_count,
