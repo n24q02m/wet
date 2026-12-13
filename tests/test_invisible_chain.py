@@ -75,6 +75,31 @@ class TestResolveIdentity:
         monkeypatch.setitem(sys.modules, "hull_web.fingerprint", None)
         assert _resolve_identity() is None
 
+    def test_missing_identity_runtime_logs_debug_with_canonical_package_name(
+        self, monkeypatch, caplog
+    ):
+        import logging
+        import types
+
+        from loguru import logger
+
+        fingerprint = types.ModuleType("hull_web.fingerprint")
+
+        def _missing_extra(*, seed: int):
+            raise ImportError("invisible_core missing")
+
+        fingerprint.build_identity = _missing_extra
+        monkeypatch.setitem(sys.modules, "hull_web.fingerprint", fingerprint)
+        monkeypatch.setenv("WET_IDENTITY_SEED", "7")
+        handler_id = logger.add(caplog.handler, level="DEBUG", format="{message}")
+        try:
+            with caplog.at_level(logging.DEBUG):
+                assert _resolve_identity() is None
+        finally:
+            logger.remove(handler_id)
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any("n24q02m-hull[identity]" in r.message for r in caplog.records)
+
 
 class TestInvisibleBranch:
     def test_chain_with_invisible(self, monkeypatch, tmp_path):

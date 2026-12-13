@@ -253,7 +253,7 @@ async def run_warmup() -> dict:
             {
                 "step": "geoip_mmdb",
                 "status": "skipped",
-                "reason": "hull-core[identity] extra not installed",
+                "reason": "n24q02m-hull[identity] extra not installed",
             }
         )
     except Exception as exc:
