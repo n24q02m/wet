@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v3.29.1-beta.1 (2026-12-13)
+
+### Bug Fixes
+
+- Use n24q02m-hull identity extra name and debug fallback log
+  ([#2040](https://github.com/n24q02m/wet/pull/2040),
+  [`1f029f2`](https://github.com/n24q02m/wet/commit/1f029f2bc74525df3bc27e165022ce02d7faa371))
+
+
 ## v3.29.0 (2026-12-12)
 
 
