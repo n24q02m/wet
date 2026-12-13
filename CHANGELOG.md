@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## v3.30.0-beta.1 (2026-12-13)
+
+### Features
+
+- Add top-level status CLI parity subcommand ([#2042](https://github.com/n24q02m/wet/pull/2042),
+  [`164c9f2`](https://github.com/n24q02m/wet/commit/164c9f2d22562db910b6300b155fc985ede72490))
+
+- Embed terminal demo gif and remove archived better-drive note
+  ([#2043](https://github.com/n24q02m/wet/pull/2043),
+  [`61e4957`](https://github.com/n24q02m/wet/commit/61e4957edd12fd16b8e09d07a5ed3e3405ccfba7))
+
+
 ## v3.29.1 (2026-12-13)
 
 
