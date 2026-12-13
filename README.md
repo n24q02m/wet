@@ -77,6 +77,8 @@ mcp-name: io.github.n24q02m/wet
   <img width="380" height="200" src="https://glama.ai/mcp/servers/n24q02m/wet/badge" alt="WET MCP server" />
 </a>
 
+![wet CLI demo](assets/demo.gif)
+
 ## Features
 
 - **Web Search** -- Multi-backend metasearch with query expansion, a rule-based intent classifier (lookup / howto / comparison / news / academic, no LLM) with an opt-in multi-step plan (`strategy="plan"`), Vietnamese query handling (diacritics variants, `vi` language, Vietnamese site boost), a two-tier cache (in-memory LRU over SQLite) with a TTL per intent (5 min news or time-filtered, 1 h lookup, 6 h how-to / comparison, 7 days academic / docs), standardized citation format, and 200-token snippet cap. Backends run as a fallback chain via `SEARCH_BACKENDS`; the zero-config default is `tavily,duckduckgo` (Tavily when keyed, DuckDuckGo always) and the rest are Tavily, Brave, Exa, Kagi, OpenRouter, Firecrawl, Startpage
@@ -441,8 +443,7 @@ wet warmup                      # first-run setup (browser deps; SearXNG with WE
 ```
 
 Every subcommand prints its result and exits; there is no interactive auth or
-credential flow in the CLI. Google Drive sync lives in
-[better-drive](https://github.com/n24q02m/better-drive), not in wet.
+credential flow in the CLI.
 
 | Capability | wet | Brave Search | Tavily | Firecrawl | Context7 |
 |---|---|---|---|---|---|
