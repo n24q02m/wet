@@ -424,7 +424,7 @@ _agent_lock = asyncio.Lock()
 def _resolve_identity() -> Any:
     """One seeded IdentityProfile for the chain; None when the extra is absent.
 
-    ImportError is expected on slim installs (``hull-core[identity]`` not
+    ImportError is expected on slim installs (``n24q02m-hull[identity]`` not
     installed): warn once and keep legacy behavior instead of failing
     extraction. Any other error propagates - a broken identity layer is a bug.
     """
@@ -439,8 +439,8 @@ def _resolve_identity() -> Any:
     except ImportError:
         # The [identity] extra itself is absent at runtime (no invisible_core):
         # same designed fallback as above - legacy behavior, warn once per build.
-        logger.warning(
-            "hull-core[identity] not installed; strategies run without seeded identity"
+        logger.debug(
+            "n24q02m-hull[identity] not installed; strategies run without seeded identity"
         )
         return None
 
@@ -514,7 +514,7 @@ def _build_scraping_agent(stealth: bool = True) -> ScrapingAgent:
     URLs; patchright pulls in heavier optional deps); ``captcha`` is appended
     separately as a key-gated tier (see _build_scraping_agent callers).
 
-    When ``hull-core[identity]`` is installed, one seeded IdentityProfile is
+    When ``n24q02m-hull[identity]`` is installed, one seeded IdentityProfile is
     built (env/settings/persisted seed) and passed to every HTTP/TLS/headless
     strategy so the whole chain presents one coherent person. Without the
     extra, strategies run with legacy per-strategy behavior (warn once).
