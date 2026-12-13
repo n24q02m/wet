@@ -1061,6 +1061,30 @@ def _cmd_warmup(args: argparse.Namespace) -> int:
     return 0 if result.get("status") == "ok" else 1
 
 
+def _cmd_status(args: argparse.Namespace) -> int:
+    from wet.doctor import run_doctor
+    from wet.runtime import wet_config_path
+
+    cfg_path = wet_config_path()
+    report = run_doctor()
+    payload = {
+        "tool": "wet",
+        "version": _version(),
+        "status": report["status"],
+        "config_path": str(cfg_path),
+        "config_exists": cfg_path.is_file(),
+        "total_checks": report["total_checks"],
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        state = "present" if payload["config_exists"] else "missing"
+        print(
+            f"wet {payload['version']}: {payload['status']} (config={cfg_path} {state})"
+        )
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # parser
 # ---------------------------------------------------------------------------
@@ -1450,6 +1474,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="steer: follow-up search rounds still allowed (0-5)",
     )
     p_extract.set_defaults(func=_cmd_extract)
+
+    p_status = sub.add_parser(
+        "status",
+        parents=[profile_parent],
+        help="show local wet configuration and readiness status",
+    )
+    p_status.add_argument(
+        "--json", action="store_true", help="emit structured JSON status"
+    )
+    p_status.set_defaults(func=_cmd_status)
 
     p_doctor = sub.add_parser(
         "doctor",

@@ -104,6 +104,16 @@ def test_doctor_runs_all_12_checks_and_cli_json(capsys):
     assert exit_human in (0, 1)
     assert "wet doctor:" in capsys.readouterr().out
 
+    capsys.readouterr()
+    assert main(["status", "--json"]) == 0
+    status_json = json.loads(capsys.readouterr().out)
+    assert status_json["tool"] == "wet"
+    assert status_json["status"] in ("ok", "warn", "fail")
+
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert "wet " in capsys.readouterr().out
+
 
 def test_provider_registry_breakers_and_router_policies(monkeypatch):
     reset_breakers()
