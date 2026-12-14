@@ -7,4 +7,4 @@ require (
 	github.com/spf13/cobra v1.8.0 // indirect
 )
 
-require github.com/labstack/echo/v4 v4.16.3
+require github.com/labstack/echo/v5 v5.4.7
