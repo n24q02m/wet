@@ -5,6 +5,9 @@
     "config:recommended",
     ":semanticCommits"
   ],
+  "ignorePaths": [
+    "**/legacy/**"
+  ],
   "schedule": [
     "before 5am"
   ],
@@ -27,12 +30,17 @@
   "packageRules": [
     {
       "description": "Hold every update for 7 days so a malicious or yanked release is caught before it lands",
-      "matchPackageNames": ["*"],
+      "matchPackageNames": [
+        "*"
+      ],
       "minimumReleaseAge": "7 days"
     },
     {
       "description": "A digest update carries no release timestamp, so under the default timestamp-required its stability-days status would stay pending forever; the hold still applies where the registry gives a timestamp",
-      "matchUpdateTypes": ["digest", "pinDigest"],
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest"
+      ],
       "minimumReleaseAge": "7 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
@@ -106,7 +114,7 @@
       "minimumReleaseAge": "7 days"
     },
     {
-      "description": "Pin PSR to v10 — block Renovate downgrades",
+      "description": "Pin PSR to v10 \u2014 block Renovate downgrades",
       "matchPackageNames": [
         "/^python-semantic-release//"
       ],
