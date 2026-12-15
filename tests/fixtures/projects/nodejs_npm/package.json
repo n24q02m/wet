@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "dependencies": {
     "react": "^19",
-    "next": "^15"
+    "next": "^15 || ^16.0.0"
   },
   "devDependencies": {
     "@types/react": "^19"
