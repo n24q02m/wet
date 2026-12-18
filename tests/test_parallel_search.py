@@ -287,12 +287,15 @@ async def test_proxy_failure_uses_existing_fallback(monkeypatch):
         return_value=json.dumps({"results": [{"url": "https://example.com/"}]})
     )
     monkeypatch.setattr(KeenableBackend, "search", fallback)
+    for var in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
     with socket.socket() as blocked_proxy:
         blocked_proxy.bind(("127.0.0.1", 0))
-        monkeypatch.setenv(
-            "HTTPS_PROXY", f"http://127.0.0.1:{blocked_proxy.getsockname()[1]}"
-        )
+        proxy_url = f"http://127.0.0.1:{blocked_proxy.getsockname()[1]}"
+        monkeypatch.setenv("HTTPS_PROXY", proxy_url)
+        monkeypatch.setenv("https_proxy", proxy_url)
         monkeypatch.setenv("NO_PROXY", "")
+        monkeypatch.setenv("no_proxy", "")
         response = json.loads(await run_search_chain("Python"))
     assert response["search_backend"]["attempted"] == ["parallel", "keenable"]
     assert response["search_backend"]["selected"] == "keenable"
