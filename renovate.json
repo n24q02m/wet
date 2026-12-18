@@ -6,7 +6,8 @@
     ":semanticCommits"
   ],
   "ignorePaths": [
-    "**/legacy/**"
+    "**/legacy/**",
+    "tests/fixtures/**"
   ],
   "schedule": [
     "before 5am"
