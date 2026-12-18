@@ -2,6 +2,50 @@
 
 <!-- version list -->
 
+## v3.31.0-beta.1 (2026-12-18)
+
+### Bug Fixes
+
+- Ignore test fixtures in Renovate and align OSV ignoreUntil
+  ([#2054](https://github.com/n24q02m/wet/pull/2054),
+  [`be4363d`](https://github.com/n24q02m/wet/commit/be4363d441f45ae6aa57dce5d20d9c062b1ed107))
+
+- Isolate lowercase proxy env vars in test_parallel_search
+  ([#2056](https://github.com/n24q02m/wet/pull/2056),
+  [`2f3204a`](https://github.com/n24q02m/wet/commit/2f3204a7a2fd358e00ad919ca16131d33f8c2f0c))
+
+- Update workflow action pins and isolate proxy env in search fallback test
+  ([#2056](https://github.com/n24q02m/wet/pull/2056),
+  [`2f3204a`](https://github.com/n24q02m/wet/commit/2f3204a7a2fd358e00ad919ca16131d33f8c2f0c))
+
+- Update workflow action pins without modifying test fixtures
+  ([#2056](https://github.com/n24q02m/wet/pull/2056),
+  [`2f3204a`](https://github.com/n24q02m/wet/commit/2f3204a7a2fd358e00ad919ca16131d33f8c2f0c))
+
+- **deps**: Ignore legacy/ shim packages in renovate
+  ([#2047](https://github.com/n24q02m/wet/pull/2047),
+  [`2cf1e6f`](https://github.com/n24q02m/wet/commit/2cf1e6f8815b0d38531b8804c7c086dfbfd00aa4))
+
+- **deps**: Lock file maintenance ([#2053](https://github.com/n24q02m/wet/pull/2053),
+  [`d0776eb`](https://github.com/n24q02m/wet/commit/d0776eb01cdf1f9c60656d7b99fd5927ca7d3489))
+
+- **deps**: Lock file maintenance ([#2046](https://github.com/n24q02m/wet/pull/2046),
+  [`c9c123e`](https://github.com/n24q02m/wet/commit/c9c123ea424b1059be068ec5e6f5cf50aeed2a90))
+
+- **deps**: Update ghcr.io/astral-sh/uv:latest Docker digest to 9e1afff
+  ([#2044](https://github.com/n24q02m/wet/pull/2044),
+  [`f804bb7`](https://github.com/n24q02m/wet/commit/f804bb7e16a8e4cd7ddf6994ec67a543db80049d))
+
+- **deps**: Update n24q02m/better-semantic-release action to v1.16.1
+  ([#2045](https://github.com/n24q02m/wet/pull/2045),
+  [`edca49c`](https://github.com/n24q02m/wet/commit/edca49c5d27f79f53b798dfd1adbfee3507360f3))
+
+### Features
+
+- Sync coderabbit config ([#2051](https://github.com/n24q02m/wet/pull/2051),
+  [`716d1c1`](https://github.com/n24q02m/wet/commit/716d1c14319022ca97a068f646dc6ceed82d0ff0))
+
+
 ## v3.30.0 (2026-12-13)
 
 
