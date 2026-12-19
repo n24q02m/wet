@@ -69,6 +69,7 @@ mcp-name: io.github.n24q02m/wet
 - [Security](#security)
 - [Build from Source](#build-from-source)
 - [Trust Model](#trust-model)
+- [Sponsors & Commercial Support](#sponsors--commercial-support)
 - [License](#license)
 
 
@@ -487,6 +488,12 @@ for the store.
 |---|---|---|---|
 | HTTP, `no-auth` (loopback) | `~/.wet/` | None for `config.toml` / `docs.db`; pooled keys AES-256-GCM in `~/.hull/hull.db` | Your OS user and anything that reaches the loopback port |
 | HTTP, `token` / `multi` | `~/.wet/` (cache, identity and profiles under `subs/<sub>/`) | Same | Holders of a token; `multi` gives each user its own `subs/<sub>/`, while `docs.db` stays shared |
+
+## Sponsors & Commercial Support
+
+This project is open source under the Apache-2.0 license and free to use. If it saves your team time, consider backing ongoing maintenance via [GitHub Sponsors](https://github.com/sponsors/n24q02m) ($5, $25, $100 monthly, or custom amount).
+
+Need custom MCP integration, self-hosted hardening, or scoped commercial support across `crg`, `email`, `notion`, `wet`, and `skret`? See [Sponsors & Support](https://docs.n24q02m.com/support/) or email [contact@n24q02m.com](mailto:contact@n24q02m.com).
 
 ## License
 
