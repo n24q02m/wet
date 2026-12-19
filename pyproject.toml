@@ -4,7 +4,7 @@ version = "3.31.0"
 description = "Open-source MCP server for AI agents: web search, content extraction, and library docs."
 readme = "README.md"
 license = { text = "Apache-2.0" }
-authors = [{ name = "n24q02m", email = "quangminh2422004@gmail.com" }]
+authors = [{ name = "n24q02m", email = "contact@n24q02m.com" }]
 keywords = ["mcp", "mcp-server", "model-context-protocol", "web-scraping", "searxng", "crawl4ai", "library-docs", "claude", "cursor", "copilot", "antigravity", "codex", "opencode"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
