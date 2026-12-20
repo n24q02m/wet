@@ -24,6 +24,8 @@ mcp-name: io.github.n24q02m/wet
 [![PyPI](https://img.shields.io/pypi/v/n24q02m-wet?logo=pypi&logoColor=white)](https://pypi.org/project/n24q02m-wet/)
 [![License: Apache-2.0](https://img.shields.io/github/license/n24q02m/wet)](LICENSE)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-n24q02m-wet-6eedc037/badge.svg)](https://www.tensorblock.co/mcp/servers/github-n24q02m-wet-6eedc037)
+
 <!-- Badge Row 2: Tech -->
 [![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)](#)
 [![SearXNG](https://img.shields.io/badge/SearXNG-3050FF?logo=searxng&logoColor=white)](#)
