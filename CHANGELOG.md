@@ -2,6 +2,51 @@
 
 <!-- version list -->
 
+## v3.32.0-beta.1 (2026-12-22)
+
+### Bug Fixes
+
+- Align commercial support pricing in README with docs.n24q02m.com/support
+  ([#2062](https://github.com/n24q02m/wet/pull/2062),
+  [`a6fc4ea`](https://github.com/n24q02m/wet/commit/a6fc4eaa5999c1d1c8357ad62e2a4cd9adb969d0))
+
+- Disable SocketDev/action shims on v1.4.0 ([#2065](https://github.com/n24q02m/wet/pull/2065),
+  [`a9052da`](https://github.com/n24q02m/wet/commit/a9052da39f8b09e72e673ac625669c8caa3cbfdb))
+
+- Replace personal email with public contact address
+  ([#2057](https://github.com/n24q02m/wet/pull/2057),
+  [`93a0197`](https://github.com/n24q02m/wet/commit/93a0197d454cdc70ec3095571cc14bb89fddbb78))
+
+- **deps**: Lock file maintenance ([#2064](https://github.com/n24q02m/wet/pull/2064),
+  [`71bad68`](https://github.com/n24q02m/wet/commit/71bad685e9242dcb2195363ca023b13e74959030))
+
+- **deps**: Lock file maintenance ([#2060](https://github.com/n24q02m/wet/pull/2060),
+  [`7211af0`](https://github.com/n24q02m/wet/commit/7211af06dbf662848980d1c94c9a8f5f645a5574))
+
+- **deps**: Update ghcr.io/astral-sh/uv:latest Docker digest to 63f0732
+  ([#2058](https://github.com/n24q02m/wet/pull/2058),
+  [`043ace5`](https://github.com/n24q02m/wet/commit/043ace5c6d572f9bfff026d425374b561e096f98))
+
+- **deps**: Update n24q02m/better-semantic-release action to v1.16.2
+  ([#2059](https://github.com/n24q02m/wet/pull/2059),
+  [`b7dee38`](https://github.com/n24q02m/wet/commit/b7dee3840d447cd6bcafbf9ad6f4920af78683a0))
+
+- **security**: Add time-bounded OSV exemption for unfixed pillow GHSA-rr9w-vmjp-9cg9
+  ([#2066](https://github.com/n24q02m/wet/pull/2066),
+  [`6d1520a`](https://github.com/n24q02m/wet/commit/6d1520a87a6133776994b02c3cd58f7e48c9f3c3))
+
+### Documentation
+
+- Add TensorBlock MCP Index badge ([#2063](https://github.com/n24q02m/wet/pull/2063),
+  [`fe38d18`](https://github.com/n24q02m/wet/commit/fe38d18402fec020ba4165cfaa8dc065246c975d))
+
+### Features
+
+- Add GitHub Sponsors tiers and commercial support CTA
+  ([#2061](https://github.com/n24q02m/wet/pull/2061),
+  [`8344391`](https://github.com/n24q02m/wet/commit/83443917d7982a3b2057d0346233e224f590f053))
+
+
 ## v3.31.0 (2026-12-18)
 
 
