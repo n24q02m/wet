@@ -21,3 +21,8 @@ reason = "orjson 3.13.0 (latest PyPI release) has no upstream fix available; tra
 id = "PYSEC-2026-4406"
 ignoreUntil = 2027-03-15
 reason = "orjson 3.13.0 (latest PyPI release) has no upstream fix available; transitive dependency via n24q02m-hull[web] (langgraph-sdk/langsmith) and langsmith>=0.10.10; remove once orjson ships a fixed release"
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-03-15
+reason = "pillow 13.0.0 is the latest upstream PyPI release with no fix available for CVE-2026-137940 (ImageMath integer division/modulo hardware exception); runtime dependency; remove once pillow ships a fixed release"
