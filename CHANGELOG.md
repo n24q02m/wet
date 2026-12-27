@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v3.32.1-beta.1 (2026-12-27)
+
+### Bug Fixes
+
+- **deps**: Update minor dependencies ([#2068](https://github.com/n24q02m/wet/pull/2068),
+  [`c3ac50a`](https://github.com/n24q02m/wet/commit/c3ac50a19036639e2a0e15895fec301a2e019156))
+
+- **deps**: Update patch dependencies ([#2067](https://github.com/n24q02m/wet/pull/2067),
+  [`b0a4bb2`](https://github.com/n24q02m/wet/commit/b0a4bb25ea1dbc387cf939f7dfd6bec0df9bd8e5))
+
+- **deps**: Update python:3.13-slim-bookworm Docker digest to e7eb637
+  ([#2070](https://github.com/n24q02m/wet/pull/2070),
+  [`d430592`](https://github.com/n24q02m/wet/commit/d430592be85f079cf5d9b51a3ccbb46ac1ad1940))
+
+
 ## v3.32.0 (2026-12-22)
 
 
