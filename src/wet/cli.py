@@ -62,13 +62,17 @@ _MCP_PROTOCOL_VERSION = "2025-06-18"
 # ---------------------------------------------------------------------------
 
 
-def _version() -> str:
+def _raw_version() -> str:
     for name in ("n24q02m-wet", "wet-mcp", "wet"):
         try:
-            return f"wet {importlib.metadata.version(name)}"
+            return importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             pass
-    return "wet (unknown version)"
+    return "(unknown version)"
+
+
+def _version() -> str:
+    return f"wet {_raw_version()}"
 
 
 def _client_version() -> str:
@@ -1069,7 +1073,7 @@ def _cmd_status(args: argparse.Namespace) -> int:
     report = run_doctor()
     payload = {
         "tool": "wet",
-        "version": _version(),
+        "version": _raw_version(),
         "status": report["status"],
         "config_path": str(cfg_path),
         "config_exists": cfg_path.is_file(),

@@ -98,6 +98,42 @@ _DOCUMENT_EXTENSIONS_TUPLE = tuple(_DOCUMENT_EXTENSIONS)
 
 _MAX_CONVERT_FILES = 10
 
+# Bounded HTTP fetch limits (GHSA-hv7x-73r7-c6pf hardening).
+_MAX_FETCH_BYTES = 10 * 1024 * 1024
+_FETCH_TIMEOUT_S = 60.0
+_FETCH_CONCURRENCY = 4
+_FETCH_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_fetch_semaphore() -> asyncio.Semaphore:
+    """Return a per-event-loop semaphore capping concurrent outbound fetches."""
+    loop = asyncio.get_running_loop()
+    key = id(loop)
+    sem = _FETCH_SEMAPHORES.get(key)
+    if sem is None:
+        sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
+        _FETCH_SEMAPHORES[key] = sem
+    return sem
+
+
+def _check_response_size(response: httpx.Response, *, max_bytes: int = _MAX_FETCH_BYTES) -> None:
+    """Reject responses whose declared Content-Length or body exceeds max_bytes."""
+    raw_len = response.headers.get("content-length") if response.headers else None
+    if raw_len is not None:
+        try:
+            if int(raw_len) > max_bytes:
+                raise ValueError(
+                    f"Response Content-Length {raw_len} exceeds {max_bytes} byte limit"
+                )
+        except ValueError as exc:
+            if "exceeds" in str(exc):
+                raise
+    content = getattr(response, "content", None)
+    if isinstance(content, (bytes, bytearray)) and len(content) > max_bytes:
+        raise ValueError(
+            f"Response body size {len(content)} exceeds {max_bytes} byte limit"
+        )
+
 _LOCAL_CONVERT_EXTENSIONS = _DOCUMENT_EXTENSIONS | {
     ".csv",
     ".json",
@@ -621,9 +657,14 @@ async def _extract_with_markitdown(url: str) -> dict:
         }
 
     try:
-        async with _safe_httpx_client(timeout=60, follow_redirects=True) as client:
+        async with (
+            _get_fetch_semaphore(),
+            asyncio.timeout(_FETCH_TIMEOUT_S),
+            _safe_httpx_client(timeout=_FETCH_TIMEOUT_S, follow_redirects=True) as client,
+        ):
             resp = await request_with_retry(client, "GET", url)
             resp.raise_for_status()
+            _check_response_size(resp)
 
         # Write to temp file (markitdown needs file path with extension)
         import io
@@ -687,13 +728,18 @@ async def probe_llms_txt(url: str) -> str | None:
         else [f"{origin}/llms-full.txt", f"{origin}/llms.txt"]
     )
     try:
-        async with _safe_httpx_client(timeout=3.0, follow_redirects=True) as client:
+        async with (
+            _get_fetch_semaphore(),
+            asyncio.timeout(_FETCH_TIMEOUT_S),
+            _safe_httpx_client(timeout=3.0, follow_redirects=True) as client,
+        ):
             for candidate in candidates:
                 if not is_safe_url(candidate):
                     continue
                 resp = await client.get(candidate)
                 if resp.status_code != 200:
                     continue
+                _check_response_size(resp)
                 ctype = (resp.headers.get("content-type") or "").lower()
                 if "text/html" in ctype:
                     continue
@@ -1129,7 +1175,11 @@ async def _probe_direct_media(url: str) -> tuple[str, dict] | None:
     from a real page failure. Any probe error means "not media".
     """
     try:
-        async with _safe_httpx_client(timeout=15, follow_redirects=True) as client:
+        async with (
+            _get_fetch_semaphore(),
+            asyncio.timeout(_FETCH_TIMEOUT_S),
+            _safe_httpx_client(timeout=15, follow_redirects=True) as client,
+        ):
             response = await client.head(url)
             response.raise_for_status()
     except Exception as e:
@@ -1240,44 +1290,46 @@ async def download_media(
         )
     }
 
-    semaphore = asyncio.Semaphore(concurrency)
+    semaphore = asyncio.Semaphore(min(concurrency, _FETCH_CONCURRENCY))
 
     async def _download_one(url: str, client: httpx.AsyncClient) -> dict:
         async with semaphore:
             try:
-                # Handle protocol-relative URLs
-                target_url = url
-                if target_url.startswith("//"):
-                    target_url = f"https:{target_url}"
+                async with asyncio.timeout(_FETCH_TIMEOUT_S):
+                    # Handle protocol-relative URLs
+                    target_url = url
+                    if target_url.startswith("//"):
+                        target_url = f"https:{target_url}"
 
-                # Manually handle redirects to prevent SSRF bypass
-                redirect_count = 0
-                max_redirects = 5
-                response = None
+                    # Manually handle redirects to prevent SSRF bypass
+                    redirect_count = 0
+                    max_redirects = 5
+                    response = None
 
-                while redirect_count < max_redirects:
-                    if not is_safe_url(target_url):
-                        return {
-                            "url": url,
-                            "error": "Security Alert: Unsafe URL blocked",
-                        }
+                    while redirect_count < max_redirects:
+                        if not is_safe_url(target_url):
+                            return {
+                                "url": url,
+                                "error": "Security Alert: Unsafe URL blocked",
+                            }
 
-                    response = await client.get(target_url, follow_redirects=False)
+                        response = await client.get(target_url, follow_redirects=False)
 
-                    if response.is_redirect:
-                        location = response.headers.get("Location")
-                        if not location:
+                        if response.is_redirect:
+                            location = response.headers.get("Location")
+                            if not location:
+                                break
+                            target_url = urljoin(target_url, location)
+                            redirect_count += 1
+                            continue
+                        else:
                             break
-                        target_url = urljoin(target_url, location)
-                        redirect_count += 1
-                        continue
-                    else:
-                        break
 
-                if not response:
-                    raise ValueError("No response received")
+                    if not response:
+                        raise ValueError("No response received")
 
-                response.raise_for_status()
+                    response.raise_for_status()
+                    _check_response_size(response)
 
                 # Extract filename and decode URL-encoded characters to
                 # prevent path traversal via %2F..%2F sequences.

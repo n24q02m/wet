@@ -199,3 +199,112 @@ async def test_download_media_file_write_error(tmp_path):
     assert results[0]["url"] == url
     assert "error" in results[0]
     assert "Access denied" in results[0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_download_media_rejects_oversized_content_length(tmp_path):
+    """GHSA-hv7x-73r7-c6pf: reject responses advertising > 10 MiB Content-Length."""
+    mock_response = MagicMock()
+    mock_response.is_redirect = False
+    mock_response.content = b"small"
+    mock_response.raise_for_status = MagicMock()
+    mock_response.headers = {"content-length": str(11 * 1024 * 1024)}
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client_instance = AsyncMock()
+    mock_client_instance.__aenter__.return_value = mock_client
+    mock_client_instance.__aexit__.return_value = None
+
+    with patch(
+        "wet.sources.crawler._safe_httpx_client",
+        MagicMock(return_value=mock_client_instance),
+    ):
+        results = json.loads(
+            await download_media(["http://example.com/big.bin"], str(tmp_path))
+        )
+
+    assert "exceeds" in results[0]["error"]
+    assert not (tmp_path / "big.bin").exists()
+
+
+@pytest.mark.asyncio
+async def test_download_media_rejects_oversized_decoded_body(tmp_path):
+    """GHSA-hv7x-73r7-c6pf: reject zip-bomb / undeclared bodies > 10 MiB."""
+    mock_response = MagicMock()
+    mock_response.is_redirect = False
+    mock_response.content = b"x" * (10 * 1024 * 1024 + 1)
+    mock_response.raise_for_status = MagicMock()
+    mock_response.headers = {}
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = mock_response
+    mock_client_instance = AsyncMock()
+    mock_client_instance.__aenter__.return_value = mock_client
+    mock_client_instance.__aexit__.return_value = None
+
+    with patch(
+        "wet.sources.crawler._safe_httpx_client",
+        MagicMock(return_value=mock_client_instance),
+    ):
+        results = json.loads(
+            await download_media(["http://example.com/bomb.bin"], str(tmp_path))
+        )
+
+    assert "exceeds" in results[0]["error"]
+    assert not (tmp_path / "bomb.bin").exists()
+
+
+@pytest.mark.asyncio
+async def test_download_media_caps_concurrency_and_times_out(tmp_path):
+    """GHSA-hv7x-73r7-c6pf: cap concurrent downloads at 4 and enforce deadline."""
+    import asyncio
+
+    active = 0
+    peak = 0
+
+    async def slow_get(url, **kwargs):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.05)
+        active -= 1
+        resp = MagicMock()
+        resp.is_redirect = False
+        resp.content = b"ok"
+        resp.raise_for_status = MagicMock()
+        resp.headers = {}
+        return resp
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = slow_get
+    mock_client_instance = AsyncMock()
+    mock_client_instance.__aenter__.return_value = mock_client
+    mock_client_instance.__aexit__.return_value = None
+
+    urls = [f"http://example.com/f{i}.bin" for i in range(6)]
+    with patch(
+        "wet.sources.crawler._safe_httpx_client",
+        MagicMock(return_value=mock_client_instance),
+    ):
+        results = json.loads(await download_media(urls, str(tmp_path), concurrency=10))
+
+    assert len(results) == 6
+    assert peak <= 4
+
+    async def hung_get(url, **kwargs):
+        await asyncio.sleep(1.0)
+
+    mock_client.get.side_effect = hung_get
+    with (
+        patch("wet.sources.crawler._FETCH_TIMEOUT_S", 0.05),
+        patch(
+            "wet.sources.crawler._safe_httpx_client",
+            MagicMock(return_value=mock_client_instance),
+        ),
+    ):
+        timed_out = json.loads(
+            await download_media(["http://example.com/hung.bin"], str(tmp_path))
+        )
+
+    assert "error" in timed_out[0]
