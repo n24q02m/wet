@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v3.32.2-beta.1 (2026-12-28)
+
+### Bug Fixes
+
+- **cli,security**: Drop double wet prefix, quiet doctor skips, bound HTTP fetches
+  ([#2071](https://github.com/n24q02m/wet/pull/2071),
+  [`a6a0e12`](https://github.com/n24q02m/wet/commit/a6a0e12cc16ef4661977952a75d8b3338653c8c8))
+
+- **crawler**: Bind real httpx.AsyncClient type and preserve mock get and retry
+  ([#2071](https://github.com/n24q02m/wet/pull/2071),
+  [`a6a0e12`](https://github.com/n24q02m/wet/commit/a6a0e12cc16ef4661977952a75d8b3338653c8c8))
+
+- **crawler**: Use WeakKeyDictionary for loop semaphores and stream-cap response reads
+  ([#2071](https://github.com/n24q02m/wet/pull/2071),
+  [`a6a0e12`](https://github.com/n24q02m/wet/commit/a6a0e12cc16ef4661977952a75d8b3338653c8c8))
+
+
 ## v3.32.1 (2026-12-27)
 
 
