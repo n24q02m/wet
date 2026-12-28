@@ -1466,6 +1466,8 @@ def chain_backend_names() -> list[str]:
 
 def search_backends_with_skips(
     searxng_url: str | None = None,
+    *,
+    log_skips: bool = True,
 ) -> tuple[list[SearchBackend], dict[str, str]]:
     """Resolve the ordered SEARCH_BACKENDS chain plus WHY each skip happened.
 
@@ -1484,7 +1486,8 @@ def search_backends_with_skips(
         try:
             backends.append(_make_backend(name, searxng_url))
         except ValueError as exc:
-            logger.warning(f"Skipping search backend {name!r}: {exc}")
+            if log_skips:
+                logger.warning(f"Skipping search backend {name!r}: {exc}")
             skipped[name] = str(exc)
     return backends, skipped
 

@@ -161,7 +161,7 @@ def _check_web_cache() -> DoctorCheck:
 
 def _check_search_chain() -> DoctorCheck:
     requested = chain_backend_names()
-    backends, skipped = search_backends_with_skips()
+    backends, skipped = search_backends_with_skips(log_skips=False)
     active_names = [b.name for b in backends]
     status = "ok" if active_names else "warn"
     return DoctorCheck(

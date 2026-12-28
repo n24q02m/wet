@@ -23,10 +23,11 @@ import json
 import os
 import tempfile
 import time
+import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -97,6 +98,103 @@ _DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".pptx", ".xlsx", ".doc", ".ppt", ".xls
 _DOCUMENT_EXTENSIONS_TUPLE = tuple(_DOCUMENT_EXTENSIONS)
 
 _MAX_CONVERT_FILES = 10
+
+# Bounded HTTP fetch limits (GHSA-hv7x-73r7-c6pf hardening).
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_MAX_FETCH_BYTES = 10 * 1024 * 1024
+_FETCH_TIMEOUT_S = 60.0
+_FETCH_CONCURRENCY = 4
+_FETCH_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
+
+
+def _get_fetch_semaphore() -> asyncio.Semaphore:
+    """Return a per-event-loop semaphore capping concurrent outbound fetches."""
+    loop = asyncio.get_running_loop()
+    sem = _FETCH_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
+        _FETCH_SEMAPHORES[loop] = sem
+    return sem
+
+
+def _check_content_length(
+    response: httpx.Response, *, max_bytes: int = _MAX_FETCH_BYTES
+) -> None:
+    """Reject responses whose declared Content-Length exceeds max_bytes."""
+    raw_len = response.headers.get("content-length") if response.headers else None
+    if raw_len is not None:
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return
+        if length > max_bytes:
+            raise ValueError(
+                f"Response Content-Length {raw_len} exceeds {max_bytes} byte limit"
+            )
+
+
+def _check_response_size(
+    response: httpx.Response, *, max_bytes: int = _MAX_FETCH_BYTES
+) -> None:
+    """Reject responses whose declared Content-Length or body exceeds max_bytes."""
+    _check_content_length(response, max_bytes=max_bytes)
+    content = getattr(response, "content", None)
+    if isinstance(content, (bytes, bytearray)) and len(content) > max_bytes:
+        raise ValueError(
+            f"Response body size {len(content)} exceeds {max_bytes} byte limit"
+        )
+
+
+async def _read_bounded_response(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    follow_redirects: bool | None = None,
+    max_bytes: int = _MAX_FETCH_BYTES,
+) -> httpx.Response:
+    """Execute an HTTP request while enforcing wire and decoded byte caps."""
+    if not isinstance(client, _REAL_ASYNC_CLIENT):
+        if follow_redirects is None:
+            resp = await client.get(url)
+        else:
+            resp = await client.get(url, follow_redirects=follow_redirects)
+        if not (getattr(resp, "is_redirect", False) and follow_redirects is False):
+            _check_response_size(resp, max_bytes=max_bytes)
+        return resp
+
+    stream_follow = (
+        httpx.USE_CLIENT_DEFAULT if follow_redirects is None else follow_redirects
+    )
+    async with client.stream(method, url, follow_redirects=stream_follow) as resp:
+        if resp.is_redirect and follow_redirects is False:
+            return httpx.Response(
+                status_code=resp.status_code,
+                headers=resp.headers,
+                request=resp.request,
+            )
+        _check_content_length(resp, max_bytes=max_bytes)
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            if resp.num_bytes_downloaded > max_bytes:
+                raise ValueError(
+                    f"Response wire size {resp.num_bytes_downloaded} exceeds {max_bytes} byte limit"
+                )
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError(
+                    f"Response body size {len(buf)} exceeds {max_bytes} byte limit"
+                )
+        return httpx.Response(
+            status_code=resp.status_code,
+            headers=resp.headers,
+            content=bytes(buf),
+            request=resp.request,
+            extensions=resp.extensions,
+        )
+
 
 _LOCAL_CONVERT_EXTENSIONS = _DOCUMENT_EXTENSIONS | {
     ".csv",
@@ -621,9 +719,30 @@ async def _extract_with_markitdown(url: str) -> dict:
         }
 
     try:
-        async with _safe_httpx_client(timeout=60, follow_redirects=True) as client:
-            resp = await request_with_retry(client, "GET", url)
+        async with (
+            _get_fetch_semaphore(),
+            asyncio.timeout(_FETCH_TIMEOUT_S),
+            _safe_httpx_client(
+                timeout=_FETCH_TIMEOUT_S, follow_redirects=True
+            ) as client,
+        ):
+            if isinstance(client, _REAL_ASYNC_CLIENT):
+
+                class _BoundedRequestClient:
+                    async def request(
+                        self, method: str, target_url: str, **_kw: Any
+                    ) -> httpx.Response:
+                        return await _read_bounded_response(
+                            client, method, target_url, follow_redirects=True
+                        )
+
+                resp = await request_with_retry(
+                    cast(httpx.AsyncClient, _BoundedRequestClient()), "GET", url
+                )
+            else:
+                resp = await request_with_retry(client, "GET", url)
             resp.raise_for_status()
+            _check_response_size(resp)
 
         # Write to temp file (markitdown needs file path with extension)
         import io
@@ -687,11 +806,15 @@ async def probe_llms_txt(url: str) -> str | None:
         else [f"{origin}/llms-full.txt", f"{origin}/llms.txt"]
     )
     try:
-        async with _safe_httpx_client(timeout=3.0, follow_redirects=True) as client:
+        async with (
+            _get_fetch_semaphore(),
+            asyncio.timeout(_FETCH_TIMEOUT_S),
+            _safe_httpx_client(timeout=3.0, follow_redirects=True) as client,
+        ):
             for candidate in candidates:
                 if not is_safe_url(candidate):
                     continue
-                resp = await client.get(candidate)
+                resp = await _read_bounded_response(client, "GET", candidate)
                 if resp.status_code != 200:
                     continue
                 ctype = (resp.headers.get("content-type") or "").lower()
@@ -1129,7 +1252,11 @@ async def _probe_direct_media(url: str) -> tuple[str, dict] | None:
     from a real page failure. Any probe error means "not media".
     """
     try:
-        async with _safe_httpx_client(timeout=15, follow_redirects=True) as client:
+        async with (
+            _get_fetch_semaphore(),
+            asyncio.timeout(_FETCH_TIMEOUT_S),
+            _safe_httpx_client(timeout=15, follow_redirects=True) as client,
+        ):
             response = await client.head(url)
             response.raise_for_status()
     except Exception as e:
@@ -1240,44 +1367,48 @@ async def download_media(
         )
     }
 
-    semaphore = asyncio.Semaphore(concurrency)
+    semaphore = asyncio.Semaphore(min(concurrency, _FETCH_CONCURRENCY))
 
     async def _download_one(url: str, client: httpx.AsyncClient) -> dict:
         async with semaphore:
             try:
-                # Handle protocol-relative URLs
-                target_url = url
-                if target_url.startswith("//"):
-                    target_url = f"https:{target_url}"
+                async with asyncio.timeout(_FETCH_TIMEOUT_S):
+                    # Handle protocol-relative URLs
+                    target_url = url
+                    if target_url.startswith("//"):
+                        target_url = f"https:{target_url}"
 
-                # Manually handle redirects to prevent SSRF bypass
-                redirect_count = 0
-                max_redirects = 5
-                response = None
+                    # Manually handle redirects to prevent SSRF bypass
+                    redirect_count = 0
+                    max_redirects = 5
+                    response = None
 
-                while redirect_count < max_redirects:
-                    if not is_safe_url(target_url):
-                        return {
-                            "url": url,
-                            "error": "Security Alert: Unsafe URL blocked",
-                        }
+                    while redirect_count < max_redirects:
+                        if not is_safe_url(target_url):
+                            return {
+                                "url": url,
+                                "error": "Security Alert: Unsafe URL blocked",
+                            }
 
-                    response = await client.get(target_url, follow_redirects=False)
+                        response = await _read_bounded_response(
+                            client, "GET", target_url, follow_redirects=False
+                        )
 
-                    if response.is_redirect:
-                        location = response.headers.get("Location")
-                        if not location:
+                        if response.is_redirect:
+                            location = response.headers.get("Location")
+                            if not location:
+                                break
+                            target_url = urljoin(target_url, location)
+                            redirect_count += 1
+                            continue
+                        else:
                             break
-                        target_url = urljoin(target_url, location)
-                        redirect_count += 1
-                        continue
-                    else:
-                        break
 
-                if not response:
-                    raise ValueError("No response received")
+                    if not response:
+                        raise ValueError("No response received")
 
-                response.raise_for_status()
+                    response.raise_for_status()
+                    _check_response_size(response)
 
                 # Extract filename and decode URL-encoded characters to
                 # prevent path traversal via %2F..%2F sequences.

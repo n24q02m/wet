@@ -897,3 +897,38 @@ class TestDocumentedCommands:
         assert "auth" not in subcommands
         assert "logout" not in subcommands
         assert "--http" not in flags
+
+
+class TestStatusPrefixAndDoctorQuiet:
+    def test_status_does_not_double_wet_prefix(self, capsys, tmp_path):
+        fake_report = {"status": "ok", "total_checks": 1}
+        with (
+            patch("wet.doctor.run_doctor", return_value=fake_report),
+            patch("wet.runtime.wet_config_path", return_value=tmp_path / "config.toml"),
+            patch.object(cli, "_raw_version", return_value="3.32.1"),
+        ):
+            rc = cli.main(["status"])
+
+        assert rc == 0
+        out = capsys.readouterr().out.strip()
+        assert out.startswith("wet 3.32.1: ok")
+        assert "wet wet" not in out
+
+    def test_doctor_search_chain_suppresses_skip_warning(self, monkeypatch):
+        from wet import doctor
+        from wet.sources import search_backends
+
+        calls: list[dict] = []
+
+        def fake_with_skips(searxng_url=None, *, log_skips=True):
+            calls.append({"log_skips": log_skips})
+            return [], {"tavily": "missing key"}
+
+        monkeypatch.setattr(doctor, "search_backends_with_skips", fake_with_skips)
+        monkeypatch.setattr(doctor, "chain_backend_names", lambda: ["tavily"])
+        chk = doctor._check_search_chain()
+        assert chk.status == "warn"
+        assert calls == [{"log_skips": False}]
+        assert search_backends.search_backends_with_skips.__kwdefaults__ == {
+            "log_skips": True
+        }
