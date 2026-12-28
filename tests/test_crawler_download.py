@@ -308,3 +308,37 @@ async def test_download_media_caps_concurrency_and_times_out(tmp_path):
         )
 
     assert "error" in timed_out[0]
+
+
+@pytest.mark.asyncio
+async def test_download_media_aborts_unbounded_stream_mid_flight(tmp_path):
+    """GHSA-hv7x-73r7-c6pf: abort real httpx streaming response without Content-Length."""
+    chunks_yielded = 0
+
+    class _OversizedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal chunks_yielded
+            for _ in range(20):
+                chunks_yielded += 1
+                yield b"z" * (1024 * 1024)
+
+        async def aclose(self) -> None:
+            pass
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_OversizedStream())
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient(transport=transport)
+
+    with patch(
+        "wet.sources.crawler._safe_httpx_client",
+        MagicMock(return_value=real_client),
+    ):
+        results = json.loads(
+            await download_media(["http://example.com/stream.bin"], str(tmp_path))
+        )
+
+    assert "exceeds" in results[0]["error"]
+    assert chunks_yielded < 20
+    assert not (tmp_path / "stream.bin").exists()

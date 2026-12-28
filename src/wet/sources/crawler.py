@@ -23,6 +23,7 @@ import json
 import os
 import tempfile
 import time
+import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -102,37 +103,91 @@ _MAX_CONVERT_FILES = 10
 _MAX_FETCH_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 60.0
 _FETCH_CONCURRENCY = 4
-_FETCH_SEMAPHORES: dict[int, asyncio.Semaphore] = {}
+_FETCH_SEMAPHORES: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Semaphore
+] = weakref.WeakKeyDictionary()
 
 
 def _get_fetch_semaphore() -> asyncio.Semaphore:
     """Return a per-event-loop semaphore capping concurrent outbound fetches."""
     loop = asyncio.get_running_loop()
-    key = id(loop)
-    sem = _FETCH_SEMAPHORES.get(key)
+    sem = _FETCH_SEMAPHORES.get(loop)
     if sem is None:
         sem = asyncio.Semaphore(_FETCH_CONCURRENCY)
-        _FETCH_SEMAPHORES[key] = sem
+        _FETCH_SEMAPHORES[loop] = sem
     return sem
 
 
-def _check_response_size(response: httpx.Response, *, max_bytes: int = _MAX_FETCH_BYTES) -> None:
-    """Reject responses whose declared Content-Length or body exceeds max_bytes."""
+def _check_content_length(
+    response: httpx.Response, *, max_bytes: int = _MAX_FETCH_BYTES
+) -> None:
+    """Reject responses whose declared Content-Length exceeds max_bytes."""
     raw_len = response.headers.get("content-length") if response.headers else None
     if raw_len is not None:
         try:
-            if int(raw_len) > max_bytes:
-                raise ValueError(
-                    f"Response Content-Length {raw_len} exceeds {max_bytes} byte limit"
-                )
-        except ValueError as exc:
-            if "exceeds" in str(exc):
-                raise
+            length = int(raw_len)
+        except ValueError:
+            return
+        if length > max_bytes:
+            raise ValueError(
+                f"Response Content-Length {raw_len} exceeds {max_bytes} byte limit"
+            )
+
+
+def _check_response_size(
+    response: httpx.Response, *, max_bytes: int = _MAX_FETCH_BYTES
+) -> None:
+    """Reject responses whose declared Content-Length or body exceeds max_bytes."""
+    _check_content_length(response, max_bytes=max_bytes)
     content = getattr(response, "content", None)
     if isinstance(content, (bytes, bytearray)) and len(content) > max_bytes:
         raise ValueError(
             f"Response body size {len(content)} exceeds {max_bytes} byte limit"
         )
+
+
+async def _read_bounded_response(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    follow_redirects: bool = False,
+    max_bytes: int = _MAX_FETCH_BYTES,
+) -> httpx.Response:
+    """Execute an HTTP request while enforcing wire and decoded byte caps."""
+    if not isinstance(client, httpx.AsyncClient):
+        resp = await client.get(url, follow_redirects=follow_redirects)
+        if not (resp.is_redirect and not follow_redirects):
+            _check_response_size(resp, max_bytes=max_bytes)
+        return resp
+
+    async with client.stream(method, url, follow_redirects=follow_redirects) as resp:
+        if resp.is_redirect and not follow_redirects:
+            return httpx.Response(
+                status_code=resp.status_code,
+                headers=resp.headers,
+                request=resp.request,
+            )
+        _check_content_length(resp, max_bytes=max_bytes)
+        buf = bytearray()
+        async for chunk in resp.aiter_bytes():
+            if resp.num_bytes_downloaded > max_bytes:
+                raise ValueError(
+                    f"Response wire size {resp.num_bytes_downloaded} exceeds {max_bytes} byte limit"
+                )
+            buf.extend(chunk)
+            if len(buf) > max_bytes:
+                raise ValueError(
+                    f"Response body size {len(buf)} exceeds {max_bytes} byte limit"
+                )
+        return httpx.Response(
+            status_code=resp.status_code,
+            headers=resp.headers,
+            content=bytes(buf),
+            request=resp.request,
+            extensions=resp.extensions,
+        )
+
 
 _LOCAL_CONVERT_EXTENSIONS = _DOCUMENT_EXTENSIONS | {
     ".csv",
@@ -660,9 +715,16 @@ async def _extract_with_markitdown(url: str) -> dict:
         async with (
             _get_fetch_semaphore(),
             asyncio.timeout(_FETCH_TIMEOUT_S),
-            _safe_httpx_client(timeout=_FETCH_TIMEOUT_S, follow_redirects=True) as client,
+            _safe_httpx_client(
+                timeout=_FETCH_TIMEOUT_S, follow_redirects=True
+            ) as client,
         ):
-            resp = await request_with_retry(client, "GET", url)
+            if isinstance(client, httpx.AsyncClient):
+                resp = await _read_bounded_response(
+                    client, "GET", url, follow_redirects=True
+                )
+            else:
+                resp = await request_with_retry(client, "GET", url)
             resp.raise_for_status()
             _check_response_size(resp)
 
@@ -736,10 +798,11 @@ async def probe_llms_txt(url: str) -> str | None:
             for candidate in candidates:
                 if not is_safe_url(candidate):
                     continue
-                resp = await client.get(candidate)
+                resp = await _read_bounded_response(
+                    client, "GET", candidate, follow_redirects=True
+                )
                 if resp.status_code != 200:
                     continue
-                _check_response_size(resp)
                 ctype = (resp.headers.get("content-type") or "").lower()
                 if "text/html" in ctype:
                     continue
@@ -1313,7 +1376,9 @@ async def download_media(
                                 "error": "Security Alert: Unsafe URL blocked",
                             }
 
-                        response = await client.get(target_url, follow_redirects=False)
+                        response = await _read_bounded_response(
+                            client, "GET", target_url, follow_redirects=False
+                        )
 
                         if response.is_redirect:
                             location = response.headers.get("Location")
