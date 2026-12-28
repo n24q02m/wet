@@ -27,7 +27,7 @@ import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -100,6 +100,7 @@ _DOCUMENT_EXTENSIONS_TUPLE = tuple(_DOCUMENT_EXTENSIONS)
 _MAX_CONVERT_FILES = 10
 
 # Bounded HTTP fetch limits (GHSA-hv7x-73r7-c6pf hardening).
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
 _MAX_FETCH_BYTES = 10 * 1024 * 1024
 _FETCH_TIMEOUT_S = 60.0
 _FETCH_CONCURRENCY = 4
@@ -151,18 +152,24 @@ async def _read_bounded_response(
     method: str,
     url: str,
     *,
-    follow_redirects: bool = False,
+    follow_redirects: bool | None = None,
     max_bytes: int = _MAX_FETCH_BYTES,
 ) -> httpx.Response:
     """Execute an HTTP request while enforcing wire and decoded byte caps."""
-    if not isinstance(client, httpx.AsyncClient):
-        resp = await client.get(url, follow_redirects=follow_redirects)
-        if not (resp.is_redirect and not follow_redirects):
+    if not isinstance(client, _REAL_ASYNC_CLIENT):
+        if follow_redirects is None:
+            resp = await client.get(url)
+        else:
+            resp = await client.get(url, follow_redirects=follow_redirects)
+        if not (getattr(resp, "is_redirect", False) and follow_redirects is False):
             _check_response_size(resp, max_bytes=max_bytes)
         return resp
 
-    async with client.stream(method, url, follow_redirects=follow_redirects) as resp:
-        if resp.is_redirect and not follow_redirects:
+    stream_follow = (
+        httpx.USE_CLIENT_DEFAULT if follow_redirects is None else follow_redirects
+    )
+    async with client.stream(method, url, follow_redirects=stream_follow) as resp:
+        if resp.is_redirect and follow_redirects is False:
             return httpx.Response(
                 status_code=resp.status_code,
                 headers=resp.headers,
@@ -719,9 +726,18 @@ async def _extract_with_markitdown(url: str) -> dict:
                 timeout=_FETCH_TIMEOUT_S, follow_redirects=True
             ) as client,
         ):
-            if isinstance(client, httpx.AsyncClient):
-                resp = await _read_bounded_response(
-                    client, "GET", url, follow_redirects=True
+            if isinstance(client, _REAL_ASYNC_CLIENT):
+
+                class _BoundedRequestClient:
+                    async def request(
+                        self, method: str, target_url: str, **_kw: Any
+                    ) -> httpx.Response:
+                        return await _read_bounded_response(
+                            client, method, target_url, follow_redirects=True
+                        )
+
+                resp = await request_with_retry(
+                    cast(httpx.AsyncClient, _BoundedRequestClient()), "GET", url
                 )
             else:
                 resp = await request_with_retry(client, "GET", url)
@@ -798,9 +814,7 @@ async def probe_llms_txt(url: str) -> str | None:
             for candidate in candidates:
                 if not is_safe_url(candidate):
                     continue
-                resp = await _read_bounded_response(
-                    client, "GET", candidate, follow_redirects=True
-                )
+                resp = await _read_bounded_response(client, "GET", candidate)
                 if resp.status_code != 200:
                     continue
                 ctype = (resp.headers.get("content-type") or "").lower()
