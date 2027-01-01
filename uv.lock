@@ -846,7 +846,7 @@ wheels = [
 
 [[package]]
 name = "crawl4ai"
-version = "0.9.6"
+version = "0.9.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiofiles" },
@@ -883,9 +883,9 @@ dependencies = [
     { name = "unclecode-litellm", marker = "sys_platform == 'unreachable'" },
     { name = "xxhash" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/72/e6364b6a8d406d962b329aec1dad84725eeedde719bfe16537b4017e1db9/crawl4ai-0.9.6.tar.gz", hash = "sha256:2279e244bb73c2bbdfb2aff8dcfb957a7b2a1910a7fe680ac3df5512b9720a49", size = 597792, upload-time = "2026-11-20T09:46:48.466Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/85/1f/4aab8f72eca4f715599a29e8577c2b184a5da41dc5c9878930dcda1c8094/crawl4ai-0.9.7.tar.gz", hash = "sha256:ed392f4e3295b9f966d1b1e64a6d71b576c40fa2efd25d535c71ef417347714d", size = 623274, upload-time = "2026-12-24T11:57:04.588Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a2/9f/86b352e11d898d9a2d0249c1ff4d3408aac0646a45a9a69115329891ba80/crawl4ai-0.9.6-py3-none-any.whl", hash = "sha256:38471aabd137ebb26e487b4fba74cee77460b52c1ad9bb80bba854fcced33adb", size = 502920, upload-time = "2026-11-20T09:46:46.814Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/5b/a382a4a2748c07b7bc7be7618686bfca4f312e5ac78cc779e1f35e93cd51/crawl4ai-0.9.7-py3-none-any.whl", hash = "sha256:467d24e60e218d1372f5d314dac0faf5e8b6983f4419a0e2a3e2732281cab949", size = 512334, upload-time = "2026-12-24T11:57:03.41Z" },
 ]
 
 [[package]]
@@ -2593,6 +2593,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiolimiter" },
     { name = "alembic" },
+    { name = "crawl4ai" },
     { name = "cryptography" },
     { name = "fastmcp", extra = ["tasks"] },
     { name = "fastretrieval" },
@@ -2645,6 +2646,7 @@ dev = [
 requires-dist = [
     { name = "aiolimiter", specifier = ">=1.2.1" },
     { name = "alembic", specifier = ">=1.18.5" },
+    { name = "crawl4ai", specifier = ">=0.9.7" },
     { name = "cryptography", specifier = ">=50.0.0" },
     { name = "fastmcp", extras = ["tasks"], specifier = ">=4.2.7,<5" },
     { name = "fastretrieval", specifier = ">=1.16.0,<2" },
