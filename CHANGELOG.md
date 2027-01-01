@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v3.32.4-beta.1 (2027-01-01)
+
+### Bug Fixes
+
+- **deps**: Update google/osv-scanner-action action to v2.8.1
+  ([#2073](https://github.com/n24q02m/wet/pull/2073),
+  [`79393f9`](https://github.com/n24q02m/wet/commit/79393f97329104afd0c3045a945280d128fc8d22))
+
+- **deps**: Update minor dependencies ([#2074](https://github.com/n24q02m/wet/pull/2074),
+  [`d3424a1`](https://github.com/n24q02m/wet/commit/d3424a171945de2551654869e106cd114273a912))
+
+- **deps**: Upgrade crawl4ai to >=0.9.7 ([#2076](https://github.com/n24q02m/wet/pull/2076),
+  [`a7b2b1a`](https://github.com/n24q02m/wet/commit/a7b2b1a3fc57e37d2694f7e0783f3a5eed850b34))
+
+
 ## v3.32.3 (2026-12-29)
 
 
